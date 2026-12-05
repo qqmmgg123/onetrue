@@ -30,13 +30,13 @@ final List<Map<String, dynamic>> toolSchemas = [
     'type': 'function',
     'function': {
       'name': 'list_notes',
-      'description': '列出笔记本内容（随笔/备忘/日程/文章）',
+      'description': '列出笔记本内容（念头/践行/感悟）',
       'parameters': {
         'type': 'object',
         'properties': {
           'kind': {
             'type': 'string',
-            'description': 'note|memo|schedule|article，空=全部',
+            'description': 'thought|practice|insight，空=全部',
           },
         },
       },
@@ -47,11 +47,11 @@ final List<Map<String, dynamic>> toolSchemas = [
     'function': {
       'name': 'create_note',
       'description':
-          '新建一条笔记。kind: note随笔/memo备忘/schedule日程/article文章。'
-          '写文章时 title+body 都要有实质内容；body 用纯文本（不要 Markdown/代码块/JSON）。'
-          '日程可设 recur_freq(once|daily|weekly|monthly|yearly)、recur_byday、'
+          '新建一条笔记。kind: thought念头/practice践行/insight感悟。'
+          '写感悟时 title+body 都要有实质内容；body 用纯文本（不要 Markdown/代码块/JSON）。'
+          '践行可排期：schedule_at；可设 recur_freq(once|daily|weekly|monthly|yearly)、recur_byday、'
           'recur_until/recur_count（结束，互斥）、remind_offset_min（提前分钟，-1=不提醒）。'
-          'remind_at 仅备忘；禁止设为当前时间之前；不提醒则不传或空串。',
+          '不排期则不传 schedule_at。',
       'parameters': {
         'type': 'object',
         'properties': {
@@ -103,7 +103,7 @@ final List<Map<String, dynamic>> toolSchemas = [
     'type': 'function',
     'function': {
       'name': 'convert_note_kind',
-      'description': '把一篇笔记改成另一种形态（随笔/备忘/日程/文章），不自动上架',
+      'description': '把一篇笔记改成另一种形态（念头/践行/感悟），不自动上架',
       'parameters': {
         'type': 'object',
         'properties': {
@@ -207,15 +207,14 @@ class AgentToolRunner {
   }
 
   String _kindLabel(dynamic kind) {
-    switch ('$kind') {
-      case 'memo':
-        return '备忘';
-      case 'schedule':
-        return '日程';
-      case 'article':
-        return '文章';
+    final k = normalizeNoteKind('$kind') ?? '$kind';
+    switch (k) {
+      case kNoteKindPractice:
+        return '践行';
+      case kNoteKindInsight:
+        return '感悟';
       default:
-        return '随笔';
+        return '念头';
     }
   }
 
@@ -354,7 +353,8 @@ class AgentToolRunner {
       final parsed = _parseIntArg(args['remind_offset_min']) ?? 0;
       // <0：不提醒；否则提前分钟数
       offset = parsed < 0 ? -1 : parsed;
-      if (kind == kNoteKindSchedule || kind == null) {
+      if (scheduleAt != null &&
+          (kind == kNoteKindPractice || kind == null || kind.isEmpty)) {
         remind = remindAtFromOffset(scheduleAt, offset);
         remind = sanitizeFutureRemind(remind);
         if (remind == null && offset >= 0 && scheduleAt != null) {
@@ -384,8 +384,9 @@ class AgentToolRunner {
     final args = action.args;
     switch (action.tool) {
       case 'create_note':
-        final kind = '${args['kind'] ?? kNoteKindNote}'.trim();
-        final k = kind.isEmpty ? kNoteKindNote : kind;
+        final rawKind = normalizeNoteKind('${args['kind'] ?? kNoteKindThought}') ??
+            kNoteKindThought;
+        final k = rawKind;
         final scheduleAt = _parseNoteTs(args['schedule_at']);
         final recur = _parseRecurArgs(args, scheduleAt: scheduleAt, kind: k);
         final remind = recur.remindAt ??
@@ -401,7 +402,11 @@ class AgentToolRunner {
           recurUntil: recur.recurUntil,
           recurCount: recur.recurCount,
           remindOffsetMin: recur.remindOffsetMin ??
-              (k == kNoteKindSchedule && remind == null ? -1 : 0),
+              (k == kNoteKindPractice &&
+                      scheduleAt != null &&
+                      remind == null
+                  ? -1
+                  : 0),
         );
         return '已记下${_kindLabel(k)} #$id。';
       case 'update_note':
@@ -507,7 +512,7 @@ class AgentToolRunner {
         final body = sanitizeAiPlainText('${args['body'] ?? ''}');
         if (body.isEmpty) return '整理后的正文不能为空。';
         final newId = await store.addNote(
-          kind: kNoteKindArticle,
+          kind: kNoteKindInsight,
           title: '${args['title'] ?? ''}'.trim(),
           body: body,
           sourceNoteUuids: sources.map((e) => e.uuid).toList(),
@@ -522,8 +527,8 @@ class AgentToolRunner {
       case 'publish_note':
         final note = await _resolveNote(args);
         if (note == null) return '找不到文章。';
-        if (note.kind != kNoteKindArticle) {
-          await store.saveNote(id: note.id, kind: kNoteKindArticle);
+        if (note.kind != kNoteKindInsight) {
+          await store.saveNote(id: note.id, kind: kNoteKindInsight);
         }
         await store.setNoteListing(
           noteId: note.id,

@@ -10,6 +10,7 @@ import '../agent/chat_memory.dart';
 import '../billing/bill_models.dart';
 import '../billing/period_generator.dart' hide dateOnly;
 import '../domain/models.dart';
+import '../domain/practice_completion.dart';
 import '../ui/format.dart';
 
 const _uuid = Uuid();
@@ -66,7 +67,7 @@ class AppDatabase {
     final path = p.join(dir.path, 'rent_agent.db');
     _db = await openDatabase(
       path,
-      version: 17,
+      version: 19,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
       },
@@ -88,6 +89,8 @@ class AppDatabase {
         await _upgradeToV15(db);
         await _upgradeToV16(db);
         await _upgradeToV17(db);
+        await _upgradeToV18(db);
+        await _upgradeToV19(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _upgradeToV2(db);
@@ -106,6 +109,8 @@ class AppDatabase {
         if (oldVersion < 15) await _upgradeToV15(db);
         if (oldVersion < 16) await _upgradeToV16(db);
         if (oldVersion < 17) await _upgradeToV17(db);
+        if (oldVersion < 18) await _upgradeToV18(db);
+        if (oldVersion < 19) await _upgradeToV19(db);
       },
     );
     return _db!;
@@ -380,7 +385,7 @@ class AppDatabase {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS notes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        kind TEXT NOT NULL DEFAULT 'note',
+        kind TEXT NOT NULL DEFAULT 'thought',
         title TEXT NOT NULL DEFAULT '',
         body TEXT NOT NULL DEFAULT '',
         format TEXT NOT NULL DEFAULT 'plain',
@@ -524,6 +529,28 @@ class AppDatabase {
   Future<void> _upgradeToV17(Database db) async {
     await _tryExec(db, 'ALTER TABLE notes ADD COLUMN pinned_at TEXT');
     await _tryExec(db, 'ALTER TABLE notes ADD COLUMN completed_at TEXT');
+  }
+
+  /// 笔记形态 v2：thought / practice / insight；下线 admonition。
+  Future<void> _upgradeToV18(Database db) async {
+    await db.execute(
+      "UPDATE notes SET kind = 'thought' WHERE kind = 'note'",
+    );
+    await db.execute(
+      "UPDATE notes SET kind = 'practice' WHERE kind IN ('memo', 'schedule')",
+    );
+    await db.execute(
+      "UPDATE notes SET kind = 'insight' WHERE kind = 'article'",
+    );
+    await db.execute("DELETE FROM notes WHERE kind = 'admonition'");
+  }
+
+  /// 重复践行「办结这一次」历史。
+  Future<void> _upgradeToV19(Database db) async {
+    await _tryExec(
+      db,
+      "ALTER TABLE notes ADD COLUMN completed_occurrences TEXT NOT NULL DEFAULT '[]'",
+    );
   }
 
   static const String kArticleReadScopeGuest = 'guest';
@@ -2173,7 +2200,7 @@ class AppDatabase {
     return Note(
       id: r['id'] as int,
       uuid: r['uuid'] as String? ?? '',
-      kind: r['kind'] as String? ?? kNoteKindNote,
+      kind: r['kind'] as String? ?? kNoteKindThought,
       title: r['title'] as String? ?? '',
       body: r['body'] as String? ?? '',
       format: r['format'] as String? ?? kNoteFormatPlain,
@@ -2193,6 +2220,8 @@ class AppDatabase {
       sortOrder: (r['sort_order'] as int?) ?? 0,
       pinnedAt: parseTs(r['pinned_at']),
       completedAt: parseTs(r['completed_at']),
+      completedOccurrences:
+          parseCompletedOccurrences(r['completed_occurrences']),
       sourceNoteUuids: sources,
       updatedAt: parseTs(r['updated_at']) ?? DateTime.now().toUtc(),
     );
@@ -2307,11 +2336,13 @@ class AppDatabase {
     String? coverUrl,
     bool clearCoverUrl = false,
     String? parentUuid,
+    bool clearParentUuid = false,
     int? sortOrder,
     DateTime? pinnedAt,
     bool clearPinnedAt = false,
     DateTime? completedAt,
     bool clearCompletedAt = false,
+    List<PracticeOccurrenceCompletion>? completedOccurrences,
     List<String>? sourceNoteUuids,
   }) async {
     final patch = <String, Object?>{..._touchSyncCols()};
@@ -2363,7 +2394,11 @@ class AppDatabase {
     } else if (coverUrl != null) {
       patch['cover_url'] = coverUrl.trim();
     }
-    if (parentUuid != null) patch['parent_uuid'] = parentUuid;
+    if (clearParentUuid) {
+      patch['parent_uuid'] = null;
+    } else if (parentUuid != null) {
+      patch['parent_uuid'] = parentUuid;
+    }
     if (sortOrder != null) patch['sort_order'] = sortOrder;
     if (clearPinnedAt) {
       patch['pinned_at'] = null;
@@ -2374,6 +2409,10 @@ class AppDatabase {
       patch['completed_at'] = null;
     } else if (completedAt != null) {
       patch['completed_at'] = completedAt.toUtc().toIso8601String();
+    }
+    if (completedOccurrences != null) {
+      patch['completed_occurrences'] =
+          encodeCompletedOccurrences(completedOccurrences);
     }
     if (sourceNoteUuids != null) {
       patch['source_note_uuids'] = jsonEncode(sourceNoteUuids);

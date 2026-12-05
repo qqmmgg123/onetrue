@@ -7,7 +7,7 @@ create policy notes_listed_articles_read on public.notes
   to anon, authenticated
   using (
     deleted_at is null
-    and kind = 'article'
+    and kind = 'insight'
   );
 
 drop policy if exists note_stats_listed_read on public.note_stats;
@@ -19,7 +19,7 @@ create policy note_stats_listed_read on public.note_stats
       select 1 from public.notes n
       where n.id = note_id
         and n.deleted_at is null
-        and n.kind = 'article'
+        and n.kind = 'insight'
     )
   );
 
@@ -32,7 +32,7 @@ create policy note_stats_listed_update on public.note_stats
       select 1 from public.notes n
       where n.id = note_id
         and n.deleted_at is null
-        and n.kind = 'article'
+        and n.kind = 'insight'
     )
   )
   with check (
@@ -40,7 +40,7 @@ create policy note_stats_listed_update on public.note_stats
       select 1 from public.notes n
       where n.id = note_id
         and n.deleted_at is null
-        and n.kind = 'article'
+        and n.kind = 'insight'
     )
   );
 
@@ -53,7 +53,7 @@ create policy note_stats_listed_insert on public.note_stats
       select 1 from public.notes n
       where n.id = note_id
         and n.deleted_at is null
-        and n.kind = 'article'
+        and n.kind = 'insight'
     )
   );
 
@@ -67,7 +67,7 @@ create policy comments_public_read on public.article_comments
       select 1 from public.notes n
       where n.id = note_id
         and n.deleted_at is null
-        and n.kind = 'article'
+        and n.kind = 'insight'
     )
   );
 
@@ -80,6 +80,6 @@ create policy comments_owner_insert on public.article_comments
       select 1 from public.notes n
       where n.id = note_id
         and n.deleted_at is null
-        and n.kind = 'article'
+        and n.kind = 'insight'
     )
   );

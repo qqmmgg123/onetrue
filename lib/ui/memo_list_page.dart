@@ -2,22 +2,25 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../domain/memo_sort.dart';
+import '../domain/note_recur.dart';
 import '../domain/models.dart';
 import '../domain/note_title.dart';
 import '../state/app_store.dart';
-import 'admonition_side_panel.dart';
+import 'almanac_banner.dart';
 import 'auth_page.dart';
 import 'busy.dart';
-import 'l2_side_drawer.dart';
 import 'memo_detail_page.dart';
 import 'note_editor_page.dart';
 import 'format.dart';
 
-/// 备忘单列卡片：标题+摘要；右上角 ⋮；左下时间；右下置顶+办结。
+/// 践行卡片列表（今日 / 已过期 / 未排期 / 已办结）。
 class MemoListPage extends StatefulWidget {
-  const MemoListPage({super.key, this.drawerKey});
+  const MemoListPage({
+    super.key,
+    this.mode = kPracticeListUnscheduled,
+  });
 
-  final GlobalKey<L2SideDrawerState>? drawerKey;
+  final String mode;
 
   @override
   State<MemoListPage> createState() => _MemoListPageState();
@@ -36,15 +39,62 @@ class _MemoListPageState extends State<MemoListPage> {
   }
 
   @override
+  void didUpdateWidget(covariant MemoListPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.mode != widget.mode) {
+      _visible = _pageSize;
+    }
+  }
+
+  @override
   void dispose() {
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
     super.dispose();
   }
 
-  List<Note> _sortedMemos(AppStore store) {
+  List<PracticeListItem> _sortedMemos(AppStore store) {
     if (store.isGuest) return const [];
-    return sortMemosForList(store.notes);
+    return practiceItemsForList(store.notes, mode: widget.mode);
+  }
+
+  String get _emptyHint {
+    switch (widget.mode) {
+      case kPracticeListToday:
+        return '今日暂无排期践行';
+      case kPracticeListExpired:
+        return '没有已过期的践行';
+      case kPracticeListCompleted:
+        return '还没有已办结的践行';
+      default:
+        return '暂无未排期践行\n点右上角 + 添加';
+    }
+  }
+
+  String _footTime(PracticeListItem item) {
+    final n = item.note;
+    if (widget.mode == kPracticeListCompleted) {
+      final doneAt = item.itemCompletedAt ?? n.completedAt;
+      if (item.seriesEnded && doneAt != null) {
+        return '结束重复 ${formatFriendlyWhen(doneAt)}';
+      }
+      if (item.occurrenceAt != null && doneAt != null) {
+        final occ = item.occurrenceAt!;
+        final t = occ.isUtc ? occ.toLocal() : occ;
+        return '${formatFriendlyWhen(t)} · 已办结';
+      }
+      if (doneAt != null) {
+        return '办结 ${formatFriendlyWhen(doneAt)}';
+      }
+    }
+    final showSchedule = widget.mode == kPracticeListToday ||
+        widget.mode == kPracticeListExpired;
+    final at = item.occurrenceAt ?? n.scheduleAt;
+    if (showSchedule && at != null) {
+      final t = at.isUtc ? at.toLocal() : at;
+      return formatFriendlyWhen(t);
+    }
+    return formatFriendlyWhen(n.updatedAt);
   }
 
   void _onScroll() {
@@ -70,7 +120,7 @@ class _MemoListPageState extends State<MemoListPage> {
     }
     await Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => const NoteEditorPage(initialKind: kNoteKindMemo),
+        builder: (_) => const NoteEditorPage(initialKind: kNoteKindPractice),
       ),
     );
   }
@@ -94,7 +144,7 @@ class _MemoListPageState extends State<MemoListPage> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('删除这条备忘？'),
+        title: const Text('删除这条践行？'),
         content: Text('确认删除「${note.displayTitle}」？'),
         actions: [
           TextButton(
@@ -125,11 +175,84 @@ class _MemoListPageState extends State<MemoListPage> {
     );
   }
 
-  Future<void> _toggleDone(AppStore store, Note note) async {
+  Future<void> _toggleDone(AppStore store, PracticeListItem item) async {
+    final note = item.note;
+    // 已办结列表：取消次级办结 / 取消整条
+    if (widget.mode == kPracticeListCompleted) {
+      if (item.seriesEnded ||
+          (note.isCompleted &&
+              item.occurrenceAt == null &&
+              item.itemCompletedAt != null &&
+              note.completedOccurrences.isEmpty)) {
+        await runBusy(
+          context,
+          message: '取消办结…',
+          task: () => store.setMemoCompleted(note.id, completed: false),
+        );
+        return;
+      }
+      if (item.occurrenceAt != null) {
+        await runBusy(
+          context,
+          message: '取消办结…',
+          task: () => store.undoPracticeOccurrence(
+            note.id,
+            occurrenceAt: item.occurrenceAt!,
+          ),
+        );
+        return;
+      }
+      await runBusy(
+        context,
+        message: '取消办结…',
+        task: () => store.setMemoCompleted(note.id, completed: false),
+      );
+      return;
+    }
+
+    final recurring =
+        isRecurringFreq(note.recurFreq) && note.scheduleAt != null;
+    if (!note.isCompleted && recurring) {
+      await runBusy(
+        context,
+        message: '办结中…',
+        task: () => store.completePracticeOccurrence(
+          note.id,
+          occurrenceAt: item.occurrenceAt,
+        ),
+      );
+      return;
+    }
     await runBusy(
       context,
       message: note.isCompleted ? '取消办结…' : '办结中…',
       task: () => store.setMemoCompleted(note.id, completed: !note.isCompleted),
+    );
+  }
+
+  Future<void> _endSeries(AppStore store, Note note) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('结束重复？'),
+        content: Text('「${note.displayTitle}」将整条系列办结，不再出现在今日/日历。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('结束重复'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await runBusy(
+      context,
+      message: '结束中…',
+      task: () => store.endPracticeSeries(note.id),
     );
   }
 
@@ -147,103 +270,103 @@ class _MemoListPageState extends State<MemoListPage> {
     final showCount = _visible < _pageSize ? _pageSize : _visible;
     final list = all.take(showCount).toList();
 
-    return L2SideDrawer(
-      key: widget.drawerKey,
-      enableEdgeSwipe: true,
-      drawer: const AdmonitionSidePanel(),
-      child: Scaffold(
-        backgroundColor: Colors.transparent,
-        floatingActionButton: FloatingActionButton(
-          onPressed: () => _openNew(context, store),
-          child: const Icon(Icons.add),
-        ),
-        body: RefreshIndicator(
-          onRefresh: () => _onRefresh(store),
-          child: guest
-              ? ListView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.all(24),
-                  children: [
-                    const SizedBox(height: 48),
-                    const Text('登录后开始写备忘', textAlign: TextAlign.center),
-                    const SizedBox(height: 16),
-                    Center(
-                      child: FilledButton(
-                        onPressed: () => _openAuth(context),
-                        child: const Text('去登录'),
-                      ),
+    final showAlmanac = widget.mode == kPracticeListToday;
+    final almanac = showAlmanac ? const AlmanacBanner() : null;
+
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: RefreshIndicator(
+        onRefresh: () => _onRefresh(store),
+        child: guest
+            ? ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: EdgeInsets.fromLTRB(
+                  24,
+                  showAlmanac ? 0 : 24,
+                  24,
+                  24,
+                ),
+                children: [
+                  if (almanac != null) almanac,
+                  const SizedBox(height: 48),
+                  const Text('登录后开始记践行', textAlign: TextAlign.center),
+                  const SizedBox(height: 16),
+                  Center(
+                    child: FilledButton(
+                      onPressed: () => _openAuth(context),
+                      child: const Text('去登录'),
                     ),
-                  ],
-                )
-              : ListView.builder(
-                  controller: _scroll,
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
-                  itemCount: 1 + list.length + (list.length < all.length ? 1 : 0),
-                  itemBuilder: (context, i) {
-                    if (i == 0) return _addCard(context, store);
-                    final mi = i - 1;
-                    if (mi >= list.length) {
-                      return const Padding(
-                        padding: EdgeInsets.all(16),
-                        child: Center(
-                          child: Text(
-                            '加载更多…',
-                            style: TextStyle(color: Color(0xFF888888)),
-                          ),
-                        ),
-                      );
-                    }
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      child: _memoCard(context, store, list[mi]),
-                    );
-                  },
-                ),
-        ),
-      ),
-    );
-  }
-
-  Widget _addCard(BuildContext context, AppStore store) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Material(
-        color: const Color(0xFFF7F7F8),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: const BorderSide(color: Color(0xFFCCCCCC)),
-        ),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: () => _openNew(context, store),
-          child: const Padding(
-            padding: EdgeInsets.symmetric(vertical: 28, horizontal: 16),
-            child: Column(
-              children: [
-                Text(
-                  '＋ 添加备忘',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: Color(0xFF1A1A1A),
                   ),
-                ),
-                SizedBox(height: 6),
-                Text(
-                  '写一条新的备忘',
-                  style: TextStyle(fontSize: 12, color: Color(0xFF6B6B6B)),
-                ),
-              ],
-            ),
-          ),
-        ),
+                ],
+              )
+            : list.isEmpty
+                ? ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: EdgeInsets.fromLTRB(
+                      24,
+                      showAlmanac ? 0 : 24,
+                      24,
+                      24,
+                    ),
+                    children: [
+                      if (almanac != null) almanac,
+                      const SizedBox(height: 48),
+                      Text(
+                        _emptyHint,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Color(0xFF6B6B6B)),
+                      ),
+                    ],
+                  )
+                : ListView.builder(
+                    controller: _scroll,
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
+                    itemCount: (showAlmanac ? 1 : 0) +
+                        list.length +
+                        (list.length < all.length ? 1 : 0),
+                    itemBuilder: (context, i) {
+                      var index = i;
+                      if (showAlmanac) {
+                        if (index == 0) {
+                          return Padding(
+                            padding: const EdgeInsets.only(
+                              left: 0,
+                              right: 0,
+                              bottom: 8,
+                            ),
+                            child: almanac,
+                          );
+                        }
+                        index -= 1;
+                      }
+                      if (index >= list.length) {
+                        return const Padding(
+                          padding: EdgeInsets.all(16),
+                          child: Center(
+                            child: Text(
+                              '加载更多…',
+                              style: TextStyle(color: Color(0xFF888888)),
+                            ),
+                          ),
+                        );
+                      }
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: _memoCard(context, store, list[index]),
+                      );
+                    },
+                  ),
       ),
     );
   }
 
-  Widget _memoCard(BuildContext context, AppStore store, Note n) {
-    final done = n.isCompleted;
+  Widget _memoCard(BuildContext context, AppStore store, PracticeListItem item) {
+    final n = item.note;
+    final done = widget.mode == kPracticeListCompleted || n.isCompleted;
+    final recurringActive = !n.isCompleted &&
+        isRecurringFreq(n.recurFreq) &&
+        n.scheduleAt != null;
     final title = n.displayTitle;
     final summary = _excerpt(n);
     final muted = done ? const Color(0xFF9A9A9A) : const Color(0xFF6B6B6B);
@@ -252,14 +375,23 @@ class _MemoListPageState extends State<MemoListPage> {
 
     return Material(
       color: bg,
-      elevation: done ? 0 : 1,
-      shadowColor: Colors.black12,
-      borderRadius: BorderRadius.circular(12),
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: done ? const Color(0xFFE5E5E5) : const Color(0xFFDDDDDD),
+        ),
+      ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () {
           Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => MemoDetailPage(noteId: n.id)),
+            MaterialPageRoute(
+              builder: (_) => MemoDetailPage(
+                noteId: n.id,
+                occurrenceAt: item.occurrenceAt,
+              ),
+            ),
           );
         },
         child: Padding(
@@ -321,6 +453,8 @@ class _MemoListPageState extends State<MemoListPage> {
                             builder: (_) => NoteEditorPage(noteId: n.id),
                           ),
                         );
+                      } else if (v == 'end') {
+                        await _endSeries(store, n);
                       } else if (v == 'delete') {
                         await _confirmDelete(context, store, n);
                       }
@@ -330,6 +464,11 @@ class _MemoListPageState extends State<MemoListPage> {
                         const PopupMenuItem(
                           value: 'edit',
                           child: Text('编辑'),
+                        ),
+                      if (recurringActive)
+                        const PopupMenuItem(
+                          value: 'end',
+                          child: Text('结束重复'),
                         ),
                       const PopupMenuItem(
                         value: 'delete',
@@ -344,7 +483,7 @@ class _MemoListPageState extends State<MemoListPage> {
                 children: [
                   Expanded(
                     child: Text(
-                      formatFriendlyWhen(n.updatedAt),
+                      _footTime(item),
                       style: TextStyle(fontSize: 12, color: muted),
                     ),
                   ),
@@ -366,7 +505,7 @@ class _MemoListPageState extends State<MemoListPage> {
                     value: done,
                     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     visualDensity: VisualDensity.compact,
-                    onChanged: (_) => _toggleDone(store, n),
+                    onChanged: (_) => _toggleDone(store, item),
                   ),
                 ],
               ),

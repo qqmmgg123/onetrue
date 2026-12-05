@@ -44,7 +44,7 @@ class ArticleFeedCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final city = article.city.trim().isEmpty ? '醍醐' : article.city.trim();
+    final city = article.city.trim();
     final when = footTime ?? article.listedAt;
     final whenText = when == null ? '' : formatFriendlyWhen(when.toLocal());
     final cover = article.coverUrl.trim();
@@ -74,30 +74,31 @@ class ArticleFeedCard extends StatelessWidget {
                     )
                   else
                     const _CoverPlaceholder(),
-                  Positioned(
-                    left: 12,
-                    bottom: 10,
-                    right: onDelete != null ? 40 : 12,
-                    child: Text(
-                      city,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: cover.isEmpty
-                            ? const Color(0xFF6B6B6B)
-                            : Colors.white,
-                        shadows: cover.isEmpty
-                            ? null
-                            : const [
-                                Shadow(
-                                  blurRadius: 6,
-                                  color: Color(0x88000000),
-                                ),
-                              ],
+                  if (city.isNotEmpty)
+                    Positioned(
+                      left: 12,
+                      bottom: 10,
+                      right: onDelete != null ? 40 : 12,
+                      child: Text(
+                        city,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: cover.isEmpty
+                              ? const Color(0xFF6B6B6B)
+                              : Colors.white,
+                          shadows: cover.isEmpty
+                              ? null
+                              : const [
+                                  Shadow(
+                                    blurRadius: 6,
+                                    color: Color(0x88000000),
+                                  ),
+                                ],
+                        ),
                       ),
                     ),
-                  ),
                   if (onDelete != null)
                     Positioned(
                       top: 0,
@@ -364,13 +365,20 @@ class _ArticleFeedGridState extends State<ArticleFeedGrid> {
       );
     }
 
-    if (widget.onRefresh == null) return body;
+    final constrained = Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 720),
+        child: body,
+      ),
+    );
+
+    if (widget.onRefresh == null) return constrained;
     return RefreshIndicator(
       onRefresh: () async {
         await widget.onRefresh!();
         await _loadProfiles();
       },
-      child: body,
+      child: constrained,
     );
   }
 }

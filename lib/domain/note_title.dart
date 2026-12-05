@@ -47,7 +47,7 @@ String suggestNoteTitle({
   return fallback;
 }
 
-/// 随笔/备忘：标题为空则落库默认标题；日程/文章保持原样（由 UI 强制必填）。
+/// 念头/践行：标题为空则落库默认标题；感悟保持原样（由 UI 强制必填）。
 String resolveNoteTitleForSave({
   required String kind,
   required String title,
@@ -55,11 +55,15 @@ String resolveNoteTitleForSave({
 }) {
   final typed = title.trim();
   if (typed.isNotEmpty) return typed;
-  if (kind == kNoteKindNote || kind == kNoteKindMemo) {
+  if (kind == kNoteKindThought ||
+      kind == kNoteKindPractice ||
+      kind == kNoteKindNote ||
+      kind == kNoteKindMemo) {
+    final isPractice = kind == kNoteKindPractice || kind == kNoteKindMemo;
     return suggestNoteTitle(
       title: '',
       body: body,
-      fallback: kind == kNoteKindMemo ? '备忘' : '笔记',
+      fallback: isPractice ? '践行' : '念头',
     );
   }
   return '';

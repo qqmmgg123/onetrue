@@ -8,6 +8,7 @@ import '../state/app_store.dart';
 import '../sync/sync_service.dart';
 import 'busy.dart';
 import 'format.dart';
+import 'marketplace_article_page.dart';
 import 'open_article.dart';
 import 'widgets/user_avatar.dart';
 
@@ -170,10 +171,21 @@ class _SocialInboxPageState extends State<SocialInboxPage> {
               itemBuilder: (context, i) {
                 final n = _items[i];
                 return ListTile(
-                  leading: UserAvatar(
-                    url: null,
-                    nickname: n.actorNickname,
-                    radius: 22,
+                  leading: GestureDetector(
+                    onTap: () {
+                      final id = n.actorId.trim();
+                      if (id.isEmpty) return;
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => AuthorArticlesPage(ownerId: id),
+                        ),
+                      );
+                    },
+                    child: UserAvatar(
+                      url: n.actorAvatarUrl,
+                      nickname: n.actorNickname,
+                      radius: 22,
+                    ),
                   ),
                   title: Text(_title(n)),
                   subtitle: Text(

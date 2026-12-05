@@ -18,8 +18,10 @@ SCHEMAS = [
     ROOT / "schema_article_availability.sql",
     ROOT / "schema_note_cover.sql",
     ROOT / "schema_note_pin_complete.sql",
+    ROOT / "schema_practice_completions.sql",
     ROOT / "schema_notif_actor_select.sql",
     ROOT / "schema_notif_owner_delete.sql",
+    ROOT / "migrate_kinds_v2.sql",
 ]
 
 

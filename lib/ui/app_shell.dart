@@ -2,18 +2,18 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../agent/agent_settings.dart';
+import '../domain/models.dart';
 import '../state/app_store.dart';
 import '../update/app_update_banner.dart';
 import 'auth_page.dart';
-import 'calendar_page.dart';
 import 'contact_feedback_page.dart';
-import 'l2_side_drawer.dart';
-import 'memo_list_page.dart';
 import 'mine_settings_page.dart';
+import 'note_editor_page.dart';
 import 'notes_home_page.dart';
+import 'present_page.dart';
 import 'rooms_page.dart';
 
-/// 一级：笔记 → 备忘 → 日常 → 阅读 → 其他
+/// 一级：当下 → 觉照 → 记持(+) → 念池 → 其他
 class AppShell extends StatefulWidget {
   const AppShell({super.key});
 
@@ -22,17 +22,21 @@ class AppShell extends StatefulWidget {
 }
 
 class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
-  static const _kNotes = 0;
-  static const _kMemo = 1;
-  static const _kCal = 2;
-  static const _kRead = 3;
-  static const _kOther = 4;
+  /// 底部栏：0当下 1觉照 2加号 3念池 4其他
+  static const _kNavPresent = 0;
+  static const _kNavInsight = 1;
+  static const _kNavCreate = 2;
+  static const _kNavThought = 3;
+  static const _kNavOther = 4;
 
-  int _index = _kRead;
+  /// IndexedStack：0当下 1觉照 2念池
+  static const _kPagePresent = 0;
+  static const _kPageInsight = 1;
+  static const _kPageThought = 2;
+
+  int _pageIndex = _kPagePresent;
   bool? _wasGuest;
   DateTime? _lastResumePull;
-  final _memoDrawerKey = GlobalKey<L2SideDrawerState>();
-  final _calDrawerKey = GlobalKey<L2SideDrawerState>();
 
   @override
   void initState() {
@@ -66,13 +70,24 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   void _syncDefaultTab(bool isGuest) {
     if (_wasGuest == null) {
       _wasGuest = isGuest;
-      _index = isGuest ? _kRead : _kNotes;
+      _pageIndex = isGuest ? _kPageInsight : _kPagePresent;
       return;
     }
     if (_wasGuest == isGuest) return;
     _wasGuest = isGuest;
-    // 登录后落到笔记；退出后落到阅读
-    _index = isGuest ? _kRead : _kNotes;
+    _pageIndex = isGuest ? _kPageInsight : _kPagePresent;
+  }
+
+  int get _navSelected {
+    switch (_pageIndex) {
+      case _kPageInsight:
+        return _kNavInsight;
+      case _kPageThought:
+        return _kNavThought;
+      case _kPagePresent:
+      default:
+        return _kNavPresent;
+    }
   }
 
   Future<void> _onOtherAction() async {
@@ -115,54 +130,98 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _onCreateAction() async {
+    final store = context.read<AppStore>();
+    if (store.isGuest) {
+      await Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => const AuthPage()),
+      );
+      return;
+    }
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(height: 8),
+              Text('记持', style: Theme.of(ctx).textTheme.titleMedium),
+              const Divider(height: 16),
+              ListTile(
+                leading: const Icon(Icons.check_circle_outline),
+                title: const Text('践行'),
+                subtitle: const Text('添加践行'),
+                onTap: () => Navigator.pop(ctx, 'practice'),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.auto_stories_outlined),
+                title: const Text('感悟'),
+                subtitle: const Text('分享感悟'),
+                onTap: () => Navigator.pop(ctx, 'insight'),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.edit_note_outlined),
+                title: const Text('碎碎念'),
+                subtitle: const Text('新念头'),
+                onTap: () => Navigator.pop(ctx, 'thought'),
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+    if (!mounted || choice == null) return;
+    final kind = switch (choice) {
+      'practice' => kNoteKindPractice,
+      'insight' => kNoteKindInsight,
+      _ => kNoteKindThought,
+    };
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => NoteEditorPage(initialKind: kind),
+      ),
+    );
+  }
+
+  void _onNavSelected(int i) {
+    if (i == _kNavCreate) {
+      _onCreateAction();
+      return;
+    }
+    if (i == _kNavOther) {
+      _onOtherAction();
+      return;
+    }
+    setState(() {
+      if (i == _kNavPresent) {
+        _pageIndex = _kPagePresent;
+      } else if (i == _kNavInsight) {
+        _pageIndex = _kPageInsight;
+      } else if (i == _kNavThought) {
+        _pageIndex = _kPageThought;
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = context.watch<AppStore>();
-    final guest = store.isGuest;
-    _syncDefaultTab(guest);
+    _syncDefaultTab(store.isGuest);
 
-    const titles = ['笔记', '备忘', '日常', '阅读'];
     final pages = <Widget>[
-      const NotesHomePage(),
-      MemoListPage(drawerKey: _memoDrawerKey),
-      CalendarPage(drawerKey: _calDrawerKey),
+      const PresentPage(),
       const RoomsPage(),
+      const NotesHomePage(),
     ];
 
-    final onRead = _index == _kRead;
-    final safeIndex = _index.clamp(0, pages.length - 1);
-    final showL2Menu = safeIndex == _kMemo || safeIndex == _kCal;
+    final safeIndex = _pageIndex.clamp(0, pages.length - 1);
 
     return Scaffold(
-      appBar: onRead
-          ? null
-          : AppBar(
-              leading: showL2Menu
-                  ? IconButton(
-                      tooltip: '菜单',
-                      onPressed: () {
-                        if (safeIndex == _kMemo) {
-                          _memoDrawerKey.currentState?.toggle();
-                        } else if (safeIndex == _kCal) {
-                          _calDrawerKey.currentState?.toggle();
-                        }
-                      },
-                      icon: const L2MenuIcon(),
-                    )
-                  : null,
-              title: Text(titles[safeIndex]),
-              actions: [
-                if (guest)
-                  TextButton(
-                    onPressed: () async {
-                      await Navigator.of(context).push(
-                        MaterialPageRoute(builder: (_) => const AuthPage()),
-                      );
-                    },
-                    child: const Text('登录/注册'),
-                  ),
-              ],
-            ),
+      // 当下 / 觉照 / 念池 各自带 AppBar（含顶栏 +）
       body: AppUpdateHost(
         child: IndexedStack(
           index: safeIndex,
@@ -170,42 +229,65 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         ),
       ),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: _index > _kRead ? _kRead : _index,
-        onDestinationSelected: (i) {
-          if (i == _kOther) {
-            _onOtherAction();
-            return;
-          }
-          setState(() => _index = i);
-        },
-        destinations: const [
+        selectedIndex: _navSelected,
+        onDestinationSelected: _onNavSelected,
+        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+        destinations: [
+          const NavigationDestination(
+            icon: Icon(Icons.wb_sunny_outlined),
+            selectedIcon: Icon(Icons.wb_sunny),
+            label: '当下',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.self_improvement_outlined),
+            selectedIcon: Icon(Icons.self_improvement),
+            label: '觉照',
+          ),
           NavigationDestination(
+            icon: _CreateNavIcon(selected: false),
+            selectedIcon: _CreateNavIcon(selected: true),
+            label: ' ',
+          ),
+          const NavigationDestination(
             icon: Icon(Icons.edit_note_outlined),
             selectedIcon: Icon(Icons.edit_note),
-            label: '笔记',
+            label: '念池',
           ),
-          NavigationDestination(
-            icon: Icon(Icons.sticky_note_2_outlined),
-            selectedIcon: Icon(Icons.sticky_note_2),
-            label: '备忘',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.calendar_month_outlined),
-            selectedIcon: Icon(Icons.calendar_month),
-            label: '日常',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.menu_book_outlined),
-            selectedIcon: Icon(Icons.menu_book),
-            label: '阅读',
-          ),
-          NavigationDestination(
+          const NavigationDestination(
             icon: Icon(Icons.more_horiz),
             selectedIcon: Icon(Icons.more_horiz),
             label: '其他',
           ),
         ],
       ),
+    );
+  }
+}
+
+/// 中间加号：黑底白加，比两侧图标更醒目。
+class _CreateNavIcon extends StatelessWidget {
+  const _CreateNavIcon({required this.selected});
+
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 44,
+      height: 44,
+      decoration: BoxDecoration(
+        color: const Color(0xFF111111),
+        borderRadius: BorderRadius.circular(14),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x33000000),
+            blurRadius: 6,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      alignment: Alignment.center,
+      child: const Icon(Icons.add, color: Colors.white, size: 28),
     );
   }
 }

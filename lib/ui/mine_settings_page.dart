@@ -3,13 +3,32 @@ import 'package:provider/provider.dart';
 
 import '../state/app_store.dart';
 import '../update/app_update_banner.dart';
+import '../update/shorebird_update.dart';
 import 'auth_page.dart';
 import 'busy.dart';
 import 'sync_dialog.dart';
 
 /// 「其他 → 设置」：账号与本机偏好（原求索「我的 → 设置」）。
-class MineSettingsPage extends StatelessWidget {
+class MineSettingsPage extends StatefulWidget {
   const MineSettingsPage({super.key});
+
+  @override
+  State<MineSettingsPage> createState() => _MineSettingsPageState();
+}
+
+class _MineSettingsPageState extends State<MineSettingsPage> {
+  String _patchStatus = '读取中…';
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshPatchStatus();
+  }
+
+  Future<void> _refreshPatchStatus() async {
+    final s = await ShorebirdUpdate.instance.statusSubtitle();
+    if (mounted) setState(() => _patchStatus = s);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -28,7 +47,11 @@ class MineSettingsPage extends StatelessWidget {
           ],
           ListTile(
             title: const Text('检查更新'),
-            onTap: () => runManualUpdateCheck(context),
+            subtitle: Text('热更新：$_patchStatus'),
+            onTap: () async {
+              await runManualUpdateCheck(context);
+              await _refreshPatchStatus();
+            },
           ),
           const Divider(height: 1),
           if (store.isLandlord) ...[

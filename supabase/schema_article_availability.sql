@@ -11,7 +11,7 @@ as $$
   select case
     when n.id is null then 'missing'
     when n.deleted_at is not null then 'deleted'
-    when n.kind = 'article' then 'ok'
+    when n.kind = 'insight' then 'ok'
     else 'delisted'
   end
   from (select p_id as id) q

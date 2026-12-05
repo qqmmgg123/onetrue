@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
 
 import 'app_update_service.dart';
+import 'shorebird_update.dart';
 
 /// 挂在壳层：仅在「确实有更新要下/要装」时弹窗；无更新时静默，不闪窗。
 class AppUpdateHost extends StatefulWidget {
@@ -187,11 +188,17 @@ class _AppUpdateHostState extends State<AppUpdateHost> {
 }
 
 Future<void> runManualUpdateCheck(BuildContext context) async {
+  // 先查 Shorebird 热更新（Dart 补丁），再查整包 APK
+  final patchMsg = await ShorebirdUpdate.instance.checkAndDownload();
+  if (!context.mounted) return;
+
   final svc = AppUpdateService.instance;
   if (!svc.hasManifest) {
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('未配置更新源：请在 env.local 配置七牛/R2，或 APP_UPDATE_MANIFEST_URL'),
+      SnackBar(
+        content: Text(
+          '$patchMsg\n整包更新未配置（需七牛/R2 或 APP_UPDATE_MANIFEST_URL）',
+        ),
       ),
     );
     return;
@@ -199,12 +206,14 @@ Future<void> runManualUpdateCheck(BuildContext context) async {
   await svc.bootstrap(manual: true);
   if (!context.mounted) return;
   if (svc.phase.value == AppUpdatePhase.idle) {
+    final apkMsg = svc.message.value.isEmpty ? '整包已是最新' : svc.message.value;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          svc.message.value.isEmpty ? '已是最新版本' : svc.message.value,
-        ),
-      ),
+      SnackBar(content: Text('$patchMsg\n$apkMsg')),
+    );
+  } else {
+    // 下载中 / 已就绪：弹窗由 AppUpdateHost 处理；补丁结果仍提示一下
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(patchMsg)),
     );
   }
 }

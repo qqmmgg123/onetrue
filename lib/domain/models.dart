@@ -1,4 +1,7 @@
+import 'dart:math' as math;
+
 import 'note_title.dart';
+import 'practice_completion.dart';
 
 class Property {
   const Property({
@@ -20,12 +23,17 @@ class Property {
 const kListingDraft = 'draft';
 const kListingListed = 'listed';
 
-/// 笔记形态。
-const kNoteKindNote = 'note';
-const kNoteKindMemo = 'memo';
-const kNoteKindSchedule = 'schedule';
-const kNoteKindArticle = 'article';
-const kNoteKindAdmonition = 'admonition';
+/// 笔记形态（v2）：念头 / 践行 / 感悟。
+const kNoteKindThought = 'thought';
+const kNoteKindPractice = 'practice';
+const kNoteKindInsight = 'insight';
+
+/// 旧常量别名（兼容未改完的引用；值已指向新 kind）。
+const kNoteKindNote = kNoteKindThought;
+const kNoteKindMemo = kNoteKindPractice;
+const kNoteKindSchedule = kNoteKindPractice;
+const kNoteKindArticle = kNoteKindInsight;
+const kNoteKindAdmonition = 'admonition'; // 已下线，仅用于迁移过滤
 
 const kNoteFormatPlain = 'plain';
 const kNoteFormatQuill = 'quill';
@@ -54,6 +62,7 @@ class Note {
     this.sortOrder = 0,
     this.pinnedAt,
     this.completedAt,
+    this.completedOccurrences = const [],
     this.sourceNoteUuids = const [],
     required this.updatedAt,
   });
@@ -86,6 +95,8 @@ class Note {
   final DateTime? pinnedAt;
   /// 备忘办结时间；非空表示已办结（禁用编辑）。
   final DateTime? completedAt;
+  /// 重复践行「办结这一次」历史。
+  final List<PracticeOccurrenceCompletion> completedOccurrences;
   final List<String> sourceNoteUuids;
   final DateTime updatedAt;
 
@@ -104,18 +115,29 @@ class Note {
 
   String get kindLabel {
     switch (kind) {
-      case kNoteKindMemo:
-        return '备忘';
-      case kNoteKindSchedule:
-        return '日常';
-      case kNoteKindArticle:
-        return '文章';
-      case kNoteKindAdmonition:
-        return '谏言';
+      case kNoteKindPractice:
+      case 'memo':
+      case 'schedule':
+        return '践行';
+      case kNoteKindInsight:
+      case 'article':
+        return '感悟';
+      case kNoteKindThought:
+      case 'note':
       default:
-        return '笔记';
+        return '念头';
     }
   }
+
+  /// 是否为可排期/闹钟的践行。
+  bool get isPractice =>
+      kind == kNoteKindPractice || kind == 'memo' || kind == 'schedule';
+
+  /// 已排期践行（出现在日历）。
+  bool get isScheduledPractice => isPractice && scheduleAt != null;
+
+  /// 未排期践行（出现在「未排期」Tab）。
+  bool get isUnscheduledPractice => isPractice && scheduleAt == null;
 }
 
 /// 阅读点开校验结果。
@@ -131,9 +153,9 @@ extension ArticleAvailabilityMessage on ArticleAvailability {
       case ArticleAvailability.ok:
         return '';
       case ArticleAvailability.deleted:
-        return '文章已删除';
+        return '感悟已删除';
       case ArticleAvailability.delisted:
-        return '该文章已下架';
+        return '该感悟已下架';
     }
   }
 }
@@ -149,6 +171,8 @@ class MarketplaceArticle {
     this.coverUrl = '',
     this.listedAt,
     this.ownerId = '',
+    this.parentUuid,
+    this.sortOrder = 0,
     this.viewCount = 0,
     this.recommendCount = 0,
     this.commentCount = 0,
@@ -164,6 +188,8 @@ class MarketplaceArticle {
   final String coverUrl;
   final DateTime? listedAt;
   final String ownerId;
+  final String? parentUuid;
+  final int sortOrder;
   /// 他人访问次数（不含作者本人）。
   final int viewCount;
   final int recommendCount;
@@ -173,10 +199,13 @@ class MarketplaceArticle {
   /// 已改成非文章类型（对阅读侧视为下架）。
   final bool delisted;
 
+  bool get isChapter =>
+      parentUuid != null && parentUuid!.trim().isNotEmpty;
+
   String get displayTitle =>
       title.trim().isNotEmpty ? title.trim() : '无标题文章';
 
-  /// 简易热度：推荐权重最高，其次评论、浏览，再靠谱新鲜度。
+  /// HN 式热度：互动 / (年龄小时 + 2)^1.5。
   double get hotScore {
     final ageHours = listedAt == null
         ? 24 * 30.0
@@ -184,13 +213,11 @@ class MarketplaceArticle {
             .toUtc()
             .difference(listedAt!.toUtc())
             .inHours
-            .clamp(0, 24 * 90)
+            .clamp(0, 24 * 365 * 5)
             .toDouble();
-    final recency = (24 * 14 - ageHours).clamp(0, 24 * 14) / (24 * 14);
-    return recommendCount * 5.0 +
-        commentCount * 3.0 +
-        viewCount * 1.0 +
-        recency * 10.0;
+    final points =
+        recommendCount * 5.0 + commentCount * 3.0 + viewCount * 1.0 + 1.0;
+    return points / math.pow(ageHours + 2.0, 1.5);
   }
 }
 

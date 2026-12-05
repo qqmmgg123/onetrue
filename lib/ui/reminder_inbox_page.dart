@@ -24,7 +24,7 @@ class ReminderInboxPage extends StatelessWidget {
   }
 
   DateTime? _effectiveRemindAt(Note n) {
-    if (n.kind == kNoteKindSchedule && n.scheduleAt != null) {
+    if (n.isScheduledPractice) {
       final start =
           n.scheduleAt!.isUtc ? n.scheduleAt!.toLocal() : n.scheduleAt!;
       final off = n.remindOffsetMin < 0 ? 0 : n.remindOffsetMin;
@@ -37,9 +37,7 @@ class ReminderInboxPage extends StatelessWidget {
   }
 
   Note? _todoPreview(List<Note> notes) {
-    final todos = notes
-        .where((n) => n.kind == kNoteKindMemo || n.kind == kNoteKindSchedule)
-        .toList();
+    final todos = notes.where((n) => n.isPractice).toList();
     if (todos.isEmpty) return null;
     final withRemind = <({Note note, DateTime at})>[];
     for (final n in todos) {

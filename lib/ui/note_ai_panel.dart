@@ -35,15 +35,14 @@ typedef NoteDraftSetters = ({
   void Function(Map<String, dynamic> options) setOptions,
 });
 
-/// 笔记页下半区：只改当前草稿的 AI（与「找 AI」会话分离存储）。
+/// 笔记 AI 对话面板（底部弹出窗内容；与「找 AI」会话分离存储）。
 class NoteAiPanel extends StatefulWidget {
   const NoteAiPanel({
     super.key,
     required this.getters,
     required this.setters,
     required this.refKey,
-    required this.expanded,
-    required this.onExpandedChanged,
+    this.onClose,
     this.onBusyChanged,
   });
 
@@ -52,8 +51,7 @@ class NoteAiPanel extends StatefulWidget {
 
   /// 笔记 uuid 或 `draft:…`，用于会话隔离。
   final String refKey;
-  final bool expanded;
-  final ValueChanged<bool> onExpandedChanged;
+  final VoidCallback? onClose;
   final ValueChanged<bool>? onBusyChanged;
 
   @override
@@ -1062,137 +1060,134 @@ class _NoteAiPanelState extends State<NoteAiPanel> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          InkWell(
-            onTap: () => widget.onExpandedChanged(!widget.expanded),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
-              child: Row(
-                children: [
-                  const Expanded(
-                    child: Text(
-                      'AI 助手',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFF111111),
-                      ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 4, 6),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.auto_awesome,
+                  size: 18,
+                  color: Color(0xFF111111),
+                ),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'AI 助手',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF111111),
                     ),
                   ),
-                  if (widget.expanded) ...[
-                    IconButton(
-                      tooltip: '历史',
-                      onPressed: _busy ? null : _pickSession,
-                      icon: const Icon(Icons.history, size: 20),
-                    ),
-                    IconButton(
-                      tooltip: '新对话',
-                      onPressed: _busy ? null : _newChat,
-                      icon: const Icon(Icons.add_comment_outlined, size: 20),
-                    ),
-                  ],
-                  Icon(
-                    widget.expanded
-                        ? Icons.keyboard_arrow_down
-                        : Icons.keyboard_arrow_up,
-                    color: const Color(0xFF666666),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-              ),
+                ),
+                IconButton(
+                  tooltip: '历史',
+                  onPressed: _busy ? null : _pickSession,
+                  icon: const Icon(Icons.history, size: 20),
+                ),
+                IconButton(
+                  tooltip: '新对话',
+                  onPressed: _busy ? null : _newChat,
+                  icon: const Icon(Icons.add_comment_outlined, size: 20),
+                ),
+                IconButton(
+                  tooltip: '关闭',
+                  onPressed: widget.onClose,
+                  icon: const Icon(Icons.close, size: 22),
+                ),
+              ],
             ),
           ),
-          if (widget.expanded) ...[
-            const Divider(height: 1, color: Color(0xFFD0D0D0)),
-            Expanded(
-              child: _loading
-                  ? const Center(child: CircularProgressIndicator())
-                  : ListView.builder(
-                      controller: _scroll,
-                      reverse: true,
-                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-                      itemCount: _messages.length + (_busy ? 1 : 0),
-                      itemBuilder: (_, i) {
-                        if (_busy && i == 0) {
-                          return const Padding(
-                            padding: EdgeInsets.all(8),
-                            child: Text(
-                              '思考中…',
-                              style: TextStyle(
-                                fontSize: 14,
-                                color: Color(0xFF666666),
-                              ),
-                            ),
-                          );
-                        }
-                        final idx =
-                            _messages.length - 1 - (i - (_busy ? 1 : 0));
-                        final m = _messages[idx];
-                        final mine = m.role == ChatRole.user;
-                        return Align(
-                          alignment: mine
-                              ? Alignment.centerRight
-                              : Alignment.centerLeft,
-                          child: Container(
-                            margin: const EdgeInsets.only(bottom: 8),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 8,
-                            ),
-                            constraints: BoxConstraints(
-                              maxWidth:
-                                  MediaQuery.of(context).size.width * 0.78,
-                            ),
-                            decoration: BoxDecoration(
-                              color: mine
-                                  ? const Color(0xFFECECF0)
-                                  : Colors.white,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: const Color(0xFFEBEBEB),
-                              ),
-                            ),
-                            child: Text(
-                              m.text,
-                              style: const TextStyle(
-                                fontSize: 14,
-                                height: 1.4,
-                                decoration: TextDecoration.none,
-                                color: Color(0xFF1A1A1A),
-                              ),
+          const Divider(height: 1, color: Color(0xFFD0D0D0)),
+          Expanded(
+            child: _loading
+                ? const Center(child: CircularProgressIndicator())
+                : ListView.builder(
+                    controller: _scroll,
+                    reverse: true,
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                    itemCount: _messages.length + (_busy ? 1 : 0),
+                    itemBuilder: (_, i) {
+                      if (_busy && i == 0) {
+                        return const Padding(
+                          padding: EdgeInsets.all(8),
+                          child: Text(
+                            '思考中…',
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: Color(0xFF666666),
                             ),
                           ),
                         );
-                      },
-                    ),
-            ),
-            ListenableBuilder(
-              listenable: _voice,
-              builder: (_, __) => VoiceInputBar(
-                voice: _voice,
-                voiceMode: _voiceMode,
-                onToggleVoiceMode: () async {
-                  final toVoice = !_voiceMode;
-                  setState(() => _voiceMode = toVoice);
-                  if (!toVoice) {
-                    // 切到键盘：停掉按住识别，避免与输入冲突
-                    if (_voice.listening) {
-                      await _voice.onHoldEnd(send: false);
-                    }
-                  } else {
-                    await _voice.ensureMic(showError: true);
+                      }
+                      final idx =
+                          _messages.length - 1 - (i - (_busy ? 1 : 0));
+                      final m = _messages[idx];
+                      final mine = m.role == ChatRole.user;
+                      return Align(
+                        alignment: mine
+                            ? Alignment.centerRight
+                            : Alignment.centerLeft,
+                        child: Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          constraints: BoxConstraints(
+                            maxWidth:
+                                MediaQuery.of(context).size.width * 0.78,
+                          ),
+                          decoration: BoxDecoration(
+                            color: mine
+                                ? const Color(0xFFECECF0)
+                                : Colors.white,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: const Color(0xFFEBEBEB),
+                            ),
+                          ),
+                          child: Text(
+                            m.text,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              height: 1.4,
+                              decoration: TextDecoration.none,
+                              color: Color(0xFF1A1A1A),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+          ListenableBuilder(
+            listenable: _voice,
+            builder: (_, __) => VoiceInputBar(
+              voice: _voice,
+              voiceMode: _voiceMode,
+              onToggleVoiceMode: () async {
+                final toVoice = !_voiceMode;
+                setState(() => _voiceMode = toVoice);
+                if (!toVoice) {
+                  // 切到键盘：停掉按住识别，避免与输入冲突
+                  if (_voice.listening) {
+                    await _voice.onHoldEnd(send: false);
                   }
-                },
-                input: _input,
-                onSend: _send,
-                onAttachImage: _attachImage,
-                busy: _busy,
-                pendingImage: _pendingImage,
-                onClearImage: () => setState(() => _pendingImage = null),
-                hintText: '让 AI 改上方笔记…',
-                darkChrome: false,
-              ),
+                } else {
+                  await _voice.ensureMic(showError: true);
+                }
+              },
+              input: _input,
+              onSend: _send,
+              onAttachImage: _attachImage,
+              busy: _busy,
+              pendingImage: _pendingImage,
+              onClearImage: () => setState(() => _pendingImage = null),
+              hintText: '让 AI 改上方笔记…',
+              darkChrome: false,
             ),
-          ],
+          ),
         ],
       ),
     );

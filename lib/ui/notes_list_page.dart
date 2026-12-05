@@ -7,11 +7,11 @@ import 'busy.dart';
 import 'format.dart';
 import 'note_editor_page.dart';
 
-/// 笔记列表：按更新时间倒序；点进编辑，可删除。
+/// 念池列表：仅念头；点进编辑，可删除。
 class NotesListPage extends StatefulWidget {
   const NotesListPage({super.key, this.showFab = false});
 
-  /// 是否显示「写一条」；醍醐入口默认不显示（用「作为 → 新笔记」）。
+  /// 是否显示「写一条」；醍醐入口默认不显示。
   final bool showFab;
 
   @override
@@ -19,115 +19,57 @@ class NotesListPage extends StatefulWidget {
 }
 
 class _NotesListPageState extends State<NotesListPage> {
-  String? _kindFilter;
-
   @override
   Widget build(BuildContext context) {
     final store = context.watch<AppStore>();
-    final list = (_kindFilter == null
-            ? [...store.notes]
-            : store.notes.where((n) => n.kind == _kindFilter).toList())
+    final list = store.notes
+        .where((n) => n.kind == kNoteKindThought)
+        .toList()
       ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
 
     return Scaffold(
-      appBar: AppBar(title: const Text('笔记')),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-            child: Row(
-              children: [
-                for (var i = 0; i < 5; i++) ...[
-                  if (i > 0) const SizedBox(width: 14),
-                  Builder(
-                    builder: (_) {
-                      const kinds = <String?>[
-                        null,
-                        kNoteKindNote,
-                        kNoteKindMemo,
-                        kNoteKindSchedule,
-                        kNoteKindArticle,
-                      ];
-                      const labels = ['全部', '随笔', '备忘', '日程', '文章'];
-                      final kind = kinds[i];
-                      final selected = _kindFilter == kind;
-                      return GestureDetector(
-                        onTap: () => setState(() => _kindFilter = kind),
-                        child: Text(
-                          labels[i],
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight:
-                                selected ? FontWeight.w600 : FontWeight.w400,
-                            color: selected
-                                ? const Color(0xFF111111)
-                                : const Color(0xFF888888),
-                          ),
-                        ),
-                      );
-                    },
+      appBar: AppBar(title: const Text('念池')),
+      body: list.isEmpty
+          ? const Center(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Text('还没有念头。'),
+              ),
+            )
+          : ListView.separated(
+              padding: const EdgeInsets.only(bottom: 24),
+              itemCount: list.length,
+              separatorBuilder: (_, __) => const Divider(height: 1),
+              itemBuilder: (context, i) {
+                final n = list[i];
+                return ListTile(
+                  title: Text(n.displayTitle),
+                  subtitle: Text(formatFriendlyWhen(n.updatedAt.toLocal())),
+                  trailing: IconButton(
+                    tooltip: '删除',
+                    icon: const Icon(Icons.delete_outline),
+                    onPressed: () => _confirmDelete(context, store, n),
                   ),
-                ],
-              ],
-            ),
-          ),
-          Expanded(
-            child: list.isEmpty
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(
-                        _kindFilter == null
-                            ? '还没有笔记。到「作为 → 新笔记」写一篇。'
-                            : '这一类还没有笔记。',
-                        textAlign: TextAlign.center,
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => NoteEditorPage(noteId: n.id),
                       ),
-                    ),
-                  )
-                : ListView.separated(
-                    padding: EdgeInsets.only(bottom: widget.showFab ? 88 : 24),
-                    itemCount: list.length,
-                    separatorBuilder: (_, __) => const Divider(height: 1),
-                    itemBuilder: (context, i) {
-                      final n = list[i];
-                      final when = n.scheduleAt ?? n.remindAt;
-                      return ListTile(
-                        title: Text(n.displayTitle),
-                        subtitle: Text(
-                          [
-                            n.kindLabel,
-                            if (n.isListed) '已上架',
-                            formatFriendlyWhen(n.updatedAt.toLocal()),
-                            if (when != null) ymdHm(when.toLocal()),
-                          ].join(' · '),
-                        ),
-                        trailing: IconButton(
-                          tooltip: '删除',
-                          icon: const Icon(Icons.delete_outline),
-                          onPressed: () => _confirmDelete(context, store, n),
-                        ),
-                        onTap: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => NoteEditorPage(noteId: n.id),
-                            ),
-                          );
-                        },
-                      );
-                    },
-                  ),
-          ),
-        ],
-      ),
-      floatingActionButton: widget.showFab
-          ? FloatingActionButton.extended(
-              onPressed: () async {
-                await Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const NoteEditorPage()),
+                    );
+                  },
                 );
               },
-              icon: const Icon(Icons.edit_note),
-              label: const Text('写一条'),
+            ),
+      floatingActionButton: widget.showFab
+          ? FloatingActionButton(
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const NoteEditorPage(),
+                  ),
+                );
+              },
+              child: const Icon(Icons.add),
             )
           : null,
     );
@@ -141,7 +83,7 @@ class _NotesListPageState extends State<NotesListPage> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('删除这条笔记？'),
+        title: const Text('删除这条念头？'),
         content: Text('确认删除「${note.displayTitle}」？'),
         actions: [
           TextButton(

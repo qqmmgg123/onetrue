@@ -111,9 +111,22 @@ String formatRecurSummary({
   return '$base · 永不结束';
 }
 
+/// 删除「仅此次」：把系列起点推到 [after] 之后的下一次；若无下一次返回 null（应整条删除）。
+DateTime? nextOccurrenceAfter(Note note, DateTime after) {
+  final startRaw = note.scheduleAt;
+  if (startRaw == null) return null;
+  if (!isRecurringFreq(note.recurFreq)) return null;
+  final afterLocal = after.isUtc ? after.toLocal() : after;
+  final from = afterLocal.add(const Duration(minutes: 1));
+  final to = from.add(const Duration(days: 400));
+  final occ = expandOccurrences(note, from: from, to: to, safetyCap: 80);
+  if (occ.isEmpty) return null;
+  return occ.first;
+}
+
 String noteRecurRemindSummary(Note note) {
   final parts = <String>[];
-  if (note.kind == kNoteKindSchedule) {
+  if (note.isScheduledPractice) {
     parts.add(
       formatRecurSummary(
         freq: note.recurFreq,
@@ -124,7 +137,7 @@ String noteRecurRemindSummary(Note note) {
       ),
     );
     parts.add(formatRemindOffset(note.remindOffsetMin));
-  } else if (note.kind == kNoteKindMemo && note.remindAt != null) {
+  } else if (note.isUnscheduledPractice && note.remindAt != null) {
     final r = note.remindAt!.toLocal();
     parts.add(
       '提醒 ${r.year}-${r.month.toString().padLeft(2, '0')}-'
@@ -182,7 +195,7 @@ List<DateTime> expandOccurrences(
   }
 
   final freq = normalizeRecurFreq(note.recurFreq);
-  if (freq == kRecurOnce || note.kind != kNoteKindSchedule) {
+  if (freq == kRecurOnce || !note.isScheduledPractice) {
     if (!start.isBefore(windowFrom) && !start.isAfter(windowTo)) {
       return [start];
     }
@@ -259,6 +272,78 @@ List<DateTime> expandOccurrences(
   return out;
 }
 
+/// 早于 [exclusive] 的最后一次实例。重复系列只取这一次，不把历史每天都展开出来。
+DateTime? lastOccurrenceBefore(Note note, DateTime exclusive) {
+  final startRaw = note.scheduleAt;
+  if (startRaw == null || !note.isScheduledPractice) return null;
+  final start = startRaw.isUtc ? startRaw.toLocal() : startRaw;
+  final end = (exclusive.isUtc ? exclusive.toLocal() : exclusive)
+      .subtract(const Duration(milliseconds: 1));
+  if (start.isAfter(end)) return null;
+  if (!isRecurringFreq(note.recurFreq)) return start;
+
+  final freq = normalizeRecurFreq(note.recurFreq);
+  final interval = note.recurInterval < 1 ? 1 : note.recurInterval;
+  final until = note.recurUntil == null
+      ? null
+      : (note.recurUntil!.isUtc ? note.recurUntil!.toLocal() : note.recurUntil!);
+  final untilEnd = until == null
+      ? null
+      : DateTime(until.year, until.month, until.day, 23, 59, 59, 999);
+  final count = note.recurCount;
+
+  DateTime? cursor;
+  switch (freq) {
+    case kRecurWeekly:
+      final want = byDayToWeekday(note.recurByday) ?? start.weekday;
+      var d = _dateOnly(start);
+      while (d.weekday != want) {
+        d = d.add(const Duration(days: 1));
+      }
+      cursor = _withTime(d, start);
+      break;
+    default:
+      cursor = start;
+  }
+
+  DateTime? last;
+  var seriesIndex = 0;
+  var guard = 0;
+  while (cursor != null && guard < 12000) {
+    guard++;
+    if (untilEnd != null && cursor.isAfter(untilEnd)) break;
+    if (count != null && count > 0 && seriesIndex >= count) break;
+    if (cursor.isAfter(end)) break;
+    last = cursor;
+    seriesIndex++;
+    switch (freq) {
+      case kRecurDaily:
+        cursor = cursor.add(Duration(days: interval));
+        break;
+      case kRecurWeekly:
+        cursor = cursor.add(Duration(days: 7 * interval));
+        break;
+      case kRecurMonthly:
+        cursor = _addMonthsClamped(cursor, interval);
+        break;
+      case kRecurYearly:
+        cursor = _addMonthsClamped(cursor, 12 * interval);
+        break;
+      default:
+        cursor = null;
+    }
+  }
+  return last;
+}
+
+/// 某一天内的实例（本地日历日）。
+List<DateTime> occurrencesOnDay(Note note, DateTime day) {
+  final local = day.isUtc ? day.toLocal() : day;
+  final from = DateTime(local.year, local.month, local.day);
+  final to = DateTime(local.year, local.month, local.day, 23, 59, 59, 999);
+  return expandOccurrences(note, from: from, to: to, safetyCap: 8);
+}
+
 /// 月历/列表：把笔记按「实例日」归桶（重复日程可落多天）。
 Map<DateTime, List<({Note note, DateTime at})>> notesGroupedByDay(
   List<Note> notes, {
@@ -267,7 +352,7 @@ Map<DateTime, List<({Note note, DateTime at})>> notesGroupedByDay(
 }) {
   final map = <DateTime, List<({Note note, DateTime at})>>{};
   for (final n in notes) {
-    if (n.kind == kNoteKindSchedule && n.scheduleAt != null) {
+    if (n.isScheduledPractice) {
       final occ = expandOccurrences(n, from: from, to: to);
       for (final at in occ) {
         final key = _dateOnly(at);

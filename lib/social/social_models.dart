@@ -89,6 +89,7 @@ class SocialNotificationItem {
     this.commentId,
     this.readAt,
     this.actorNickname = '',
+    this.actorAvatarUrl = '',
     this.noteTitle = '',
   });
 
@@ -101,6 +102,7 @@ class SocialNotificationItem {
   final String? commentId;
   final DateTime? readAt;
   final String actorNickname;
+  final String actorAvatarUrl;
   final String noteTitle;
 
   bool get isRead => readAt != null;

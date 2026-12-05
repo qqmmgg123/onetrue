@@ -1,14 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../domain/memo_sort.dart';
 import '../domain/models.dart';
+import '../domain/note_title.dart';
 import '../state/app_store.dart';
 import 'auth_page.dart';
 import 'busy.dart';
 import 'format.dart';
 import 'note_editor_page.dart';
 
-/// 底部「笔记」页：仅 kind=note；下拉刷新 + 滚动分页。
+/// 底部「念池」：念头卡片（置顶排序；无办结）。
 class NotesHomePage extends StatefulWidget {
   const NotesHomePage({super.key});
 
@@ -41,9 +43,8 @@ class _NotesHomePageState extends State<NotesHomePage> {
       return;
     }
     final store = context.read<AppStore>();
-    final total = store.isGuest
-        ? 0
-        : store.notes.where((n) => n.kind == kNoteKindNote).length;
+    final total =
+        store.isGuest ? 0 : sortThoughtsForList(store.notes).length;
     if (_visible >= total) return;
     setState(() => _visible = (_visible + _pageSize).clamp(0, total));
   }
@@ -60,7 +61,10 @@ class _NotesHomePageState extends State<NotesHomePage> {
       return;
     }
     await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const NoteEditorPage()),
+      MaterialPageRoute(
+        builder: (_) =>
+            const NoteEditorPage(initialKind: kNoteKindThought),
+      ),
     );
   }
 
@@ -83,7 +87,7 @@ class _NotesHomePageState extends State<NotesHomePage> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('删除这条笔记？'),
+        title: const Text('删除这条念头？'),
         content: Text('确认删除「${note.displayTitle}」？'),
         actions: [
           TextButton(
@@ -105,24 +109,46 @@ class _NotesHomePageState extends State<NotesHomePage> {
     );
   }
 
+  Future<void> _togglePin(AppStore store, Note note) async {
+    await runBusy(
+      context,
+      message: note.isPinned ? '取消置顶…' : '置顶中…',
+      task: () => store.setMemoPinned(note.id, pinned: !note.isPinned),
+    );
+  }
+
+  String _excerpt(Note n) {
+    final plain =
+        plainTextFromNoteBody(n.body).replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (plain.isEmpty) return '';
+    return plain.length > 180 ? '${plain.substring(0, 180)}…' : plain;
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = context.watch<AppStore>();
     final guest = store.isGuest;
-    final all = guest
-        ? const <Note>[]
-        : (store.notes.where((n) => n.kind == kNoteKindNote).toList()
-          ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt)));
-    // 勿在空列表时把 _visible 收成 0，否则启动/登录后数据到了仍不显示
+    final all = guest ? const <Note>[] : sortThoughtsForList(store.notes);
     final showCount = _visible < _pageSize ? _pageSize : _visible;
     final list = all.take(showCount).toList();
     final hasMore = list.length < all.length;
 
     return Scaffold(
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => _openNew(context, store),
-        tooltip: '新笔记',
-        child: const Icon(Icons.add),
+      appBar: AppBar(
+        title: const Text('念池'),
+        actions: [
+          if (guest)
+            TextButton(
+              onPressed: () => _openAuth(context),
+              child: const Text('登录'),
+            )
+          else
+            IconButton(
+              tooltip: '新念头',
+              icon: const Icon(Icons.add),
+              onPressed: () => _openNew(context, store),
+            ),
+        ],
       ),
       body: RefreshIndicator(
         onRefresh: () => _onRefresh(store),
@@ -133,7 +159,7 @@ class _NotesHomePageState extends State<NotesHomePage> {
                 children: [
                   const SizedBox(height: 48),
                   const Text(
-                    '登录后开始写笔记',
+                    '登录后开始写念头',
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 16),
@@ -152,17 +178,16 @@ class _NotesHomePageState extends State<NotesHomePage> {
                     children: const [
                       SizedBox(height: 48),
                       Text(
-                        '还没有笔记。点右下角 ＋ 写一篇。\n下拉可刷新。',
+                        '还没有念头。点右上角 ＋ 写一条。\n下拉可刷新。',
                         textAlign: TextAlign.center,
                       ),
                     ],
                   )
-                : ListView.separated(
+                : ListView.builder(
                     controller: _scroll,
                     physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.only(bottom: 88),
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                     itemCount: list.length + (hasMore ? 1 : 0),
-                    separatorBuilder: (_, __) => const Divider(height: 1),
                     itemBuilder: (context, i) {
                       if (i >= list.length) {
                         return const Padding(
@@ -175,29 +200,116 @@ class _NotesHomePageState extends State<NotesHomePage> {
                           ),
                         );
                       }
-                      final n = list[i];
-                      return ListTile(
-                        title: Text(n.displayTitle),
-                        subtitle: Text(
-                          formatFriendlyWhen(n.updatedAt.toLocal()),
-                        ),
-                        trailing: IconButton(
-                          tooltip: '删除',
-                          icon: const Icon(Icons.delete_outline),
-                          onPressed: () =>
-                              _confirmDelete(context, store, n),
-                        ),
-                        onTap: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) =>
-                                  NoteEditorPage(noteId: n.id),
-                            ),
-                          );
-                        },
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 12),
+                        child: _thoughtCard(context, store, list[i]),
                       );
                     },
                   ),
+      ),
+    );
+  }
+
+  Widget _thoughtCard(BuildContext context, AppStore store, Note n) {
+    final title = n.displayTitle;
+    final summary = _excerpt(n);
+    final muted = const Color(0xFF6B6B6B);
+    final pinned = n.isPinned;
+
+    return Material(
+      color: Colors.white,
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: Color(0xFFDDDDDD)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () {
+          Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => NoteEditorPage(noteId: n.id),
+            ),
+          );
+        },
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 4, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 4, right: 4),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              height: 1.4,
+                              color: Color(0xFF1A1A1A),
+                            ),
+                          ),
+                          if (summary.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              summary,
+                              maxLines: 5,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                height: 1.5,
+                                color: muted,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '删除',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 36,
+                      minHeight: 36,
+                    ),
+                    icon: Icon(Icons.delete_outline, size: 20, color: muted),
+                    onPressed: () => _confirmDelete(context, store, n),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      formatFriendlyWhen(n.updatedAt),
+                      style: TextStyle(fontSize: 12, color: muted),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: pinned ? '取消置顶' : '置顶',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _togglePin(store, n),
+                    icon: Icon(
+                      pinned ? Icons.push_pin : Icons.push_pin_outlined,
+                      size: 20,
+                      color: pinned ? const Color(0xFFE91E63) : muted,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

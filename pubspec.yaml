@@ -48,6 +48,7 @@ dependencies:
   # 微信开放平台：分享网页卡片（标题/描述/缩略图）
   fluwx: 4.6.3
   speech_to_text: 6.5.1
+  flutter_tts: 3.8.5
   permission_handler: 11.0.1
   # Supabase Auth + PostgREST（anon key；密钥走 Edge Function）
   supabase_flutter: ^1.10.25
@@ -69,6 +70,9 @@ dependencies:
   geolocator: ^10.1.0
   geocoding: ^2.1.1
   flutter_quill: 7.3.3
+  lunar: 1.7.7
+  lpinyin: 2.0.3
+  shorebird_code_push: ^1.1.6
 
 dev_dependencies:
   flutter_test:
@@ -104,6 +108,8 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+  assets:
+    - shorebird.yaml
 
   # To add assets to your application, add an assets section, like this:
   # assets:

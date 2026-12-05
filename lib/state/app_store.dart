@@ -1,12 +1,16 @@
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../auth/auth_models.dart';
 import '../auth/auth_service.dart';
 import '../billing/bill_models.dart';
 import '../billing/billing_service.dart';
 import '../data/app_database.dart';
+import '../domain/default_practices.dart';
 import '../domain/models.dart';
+import '../domain/note_recur.dart';
 import '../domain/note_title.dart';
+import '../domain/practice_completion.dart';
 import '../reminders/reminder_service.dart';
 import '../social/social_api.dart';
 import '../sync/sync_service.dart';
@@ -74,6 +78,7 @@ class AppStore extends ChangeNotifier {
         // 打开即拉当前用户云端缓存（增量/全量）
         await refreshMyCache();
         await syncArticleReadsFromCloud();
+        await ensureDefaultPractices();
       }
     } catch (e) {
       error = e.toString();
@@ -205,6 +210,7 @@ class AppStore extends ChangeNotifier {
     await refreshMyCache(forceFull: true);
     // 不把游客本机阅读迁上云；只拉该账号云端阅读
     await syncArticleReadsFromCloud();
+    await ensureDefaultPractices();
     notifyListeners();
   }
 
@@ -236,6 +242,8 @@ class AppStore extends ChangeNotifier {
     int remindOffsetMin = 0,
     String city = '',
     String coverUrl = '',
+    String? parentUuid,
+    int? sortOrder,
     List<String> sourceNoteUuids = const [],
   }) async {
     final resolved = resolveNoteTitleForSave(
@@ -244,16 +252,30 @@ class AppStore extends ChangeNotifier {
       body: body,
     );
     // 新备忘插到最前（比当前最小 sort_order 再小 1）
-    var sortOrder = 0;
-    if (kind == kNoteKindMemo) {
-      final memos = notes.where((n) => n.kind == kNoteKindMemo);
+    var so = sortOrder ?? 0;
+    if (sortOrder == null && kind == kNoteKindPractice && parentUuid == null) {
+      final memos = notes.where((n) => n.isUnscheduledPractice);
       if (memos.isNotEmpty) {
         var minSo = memos.first.sortOrder;
         for (final m in memos) {
           if (m.sortOrder < minSo) minSo = m.sortOrder;
         }
-        sortOrder = minSo - 1;
+        so = minSo - 1;
       }
+    }
+    if (sortOrder == null &&
+        parentUuid != null &&
+        parentUuid.trim().isNotEmpty) {
+      final sibs = notes.where(
+        (n) =>
+            n.kind == kNoteKindInsight &&
+            (n.parentUuid ?? '') == parentUuid.trim(),
+      );
+      var maxSo = 0;
+      for (final s in sibs) {
+        if (s.sortOrder > maxSo) maxSo = s.sortOrder;
+      }
+      so = maxSo + 1;
     }
     final id = await _db.insertNote(
       kind: kind,
@@ -270,7 +292,8 @@ class AppStore extends ChangeNotifier {
       remindOffsetMin: remindOffsetMin,
       city: city,
       coverUrl: coverUrl,
-      sortOrder: sortOrder,
+      parentUuid: parentUuid,
+      sortOrder: so,
       sourceNoteUuids: sourceNoteUuids,
     );
     await _publish([(table: 'notes', id: id)]);
@@ -300,11 +323,14 @@ class AppStore extends ChangeNotifier {
     String? city,
     String? coverUrl,
     bool clearCoverUrl = false,
+    String? parentUuid,
+    bool clearParentUuid = false,
     int? sortOrder,
     List<String>? sourceNoteUuids,
+    bool clearCompletedAt = false,
   }) async {
     final existing = await _db.noteById(id);
-    final nextKind = kind ?? existing?.kind ?? kNoteKindNote;
+    final nextKind = kind ?? existing?.kind ?? kNoteKindThought;
     final nextBody = body ?? existing?.body ?? '';
     final nextTitle = title != null
         ? resolveNoteTitleForSave(
@@ -335,8 +361,11 @@ class AppStore extends ChangeNotifier {
       city: city,
       coverUrl: coverUrl,
       clearCoverUrl: clearCoverUrl,
+      parentUuid: parentUuid,
+      clearParentUuid: clearParentUuid,
       sortOrder: sortOrder,
       sourceNoteUuids: sourceNoteUuids,
+      clearCompletedAt: clearCompletedAt,
     );
     await _publish([(table: 'notes', id: id)]);
     await reload();
@@ -365,6 +394,101 @@ class AppStore extends ChangeNotifier {
     await reload();
   }
 
+  bool _seedingDefaults = false;
+
+  /// 每个账号补一次子午卯酉。已有同名践行则跳过该条，其它践行不影响。
+  Future<void> ensureDefaultPractices() async {
+    if (_seedingDefaults || isGuest) return;
+    final uid = user?.id.trim() ?? '';
+    if (uid.isEmpty) return;
+    _seedingDefaults = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final key = 'practice_defaults_ziwu_v2_$uid';
+      if (prefs.getBool(key) == true) return;
+      final existing = await _db.listNotes();
+      final titles = existing.map((n) => n.title.trim()).toSet();
+      for (final slot in kDefaultPracticeSlots) {
+        if (titles.contains(slot.title)) continue;
+        final at = defaultPracticeStart(slot).toUtc();
+        await addNote(
+          kind: kNoteKindPractice,
+          title: slot.title,
+          body: '',
+          scheduleAt: at,
+          remindAt: at,
+          recurFreq: kDefaultPracticeRecurFreq,
+          recurInterval: 1,
+          remindOffsetMin: 0,
+        );
+      }
+      await prefs.setBool(key, true);
+    } finally {
+      _seedingDefaults = false;
+    }
+  }
+
+  /// 办结重复践行的「这一次」：写入办结记录，系列起点推到下一次；没有下一次才整条办结。
+  Future<void> completePracticeOccurrence(
+    int id, {
+    DateTime? occurrenceAt,
+  }) async {
+    final note = await _db.noteById(id);
+    if (note == null) return;
+    if (!isRecurringFreq(note.recurFreq) || note.scheduleAt == null) {
+      await setMemoCompleted(id, completed: true);
+      return;
+    }
+    final at = occurrenceAt ?? note.scheduleAt!;
+    final history = appendPracticeCompletion(
+      note.completedOccurrences,
+      occurrenceAt: at,
+    );
+    final next = nextOccurrenceAfter(note, at);
+    if (next == null) {
+      await _db.updateNote(
+        id: id,
+        completedOccurrences: history,
+        completedAt: DateTime.now().toUtc(),
+      );
+      await _publish([(table: 'notes', id: id)]);
+      await reload();
+      return;
+    }
+    final remind = remindAtFromOffset(next, note.remindOffsetMin);
+    await _db.updateNote(
+      id: id,
+      completedOccurrences: history,
+      scheduleAt: next.toUtc(),
+      remindAt: remind?.toUtc(),
+      clearRemindAt: remind == null,
+      clearCompletedAt: true,
+    );
+    await _publish([(table: 'notes', id: id)]);
+    await reload();
+  }
+
+  /// 取消「办结这一次」（仅删历史，不回拨排期）。
+  Future<void> undoPracticeOccurrence(
+    int id, {
+    required DateTime occurrenceAt,
+  }) async {
+    final note = await _db.noteById(id);
+    if (note == null) return;
+    final history = removePracticeCompletion(
+      note.completedOccurrences,
+      occurrenceAt,
+    );
+    await _db.updateNote(id: id, completedOccurrences: history);
+    await _publish([(table: 'notes', id: id)]);
+    await reload();
+  }
+
+  /// 结束整条重复系列（进已办结；历史次级办结保留）。
+  Future<void> endPracticeSeries(int id) async {
+    await setMemoCompleted(id, completed: true);
+  }
+
   /// 备忘办结 / 取消办结。
   Future<void> setMemoCompleted(int id, {required bool completed}) async {
     await _db.updateNote(
@@ -377,11 +501,47 @@ class AppStore extends ChangeNotifier {
   }
 
   Future<void> removeNote(int id) async {
+    final existing = await _db.noteById(id);
+    final childIds = <int>[];
+    if (existing != null &&
+        existing.kind == kNoteKindInsight &&
+        (existing.parentUuid == null || existing.parentUuid!.isEmpty)) {
+      for (final n in notes) {
+        if (n.parentUuid == existing.uuid && n.kind == kNoteKindInsight) {
+          childIds.add(n.id);
+        }
+      }
+    }
+    for (final cid in childIds) {
+      await _db.deleteNote(cid);
+    }
     await _db.deleteNote(id);
-    await _publish([(table: 'notes', id: id)]);
+    await _publish([
+      for (final cid in childIds) (table: 'notes', id: cid),
+      (table: 'notes', id: id),
+    ]);
     await reload();
     // 推荐流缓存需立刻刷新；近期/收藏是用户侧记录，保留，点开再提示已删除。
     await refreshMarketplace();
+  }
+
+  /// 某感悟下的章节（本机）。
+  List<Note> chaptersOf(String parentUuid) {
+    final pid = parentUuid.trim();
+    if (pid.isEmpty) return const [];
+    final list = notes
+        .where(
+          (n) =>
+              n.kind == kNoteKindInsight &&
+              (n.parentUuid ?? '') == pid,
+        )
+        .toList();
+    list.sort((a, b) {
+      final c = a.sortOrder.compareTo(b.sortOrder);
+      if (c != 0) return c;
+      return a.updatedAt.compareTo(b.updatedAt);
+    });
+    return list;
   }
 
   /// 从近期阅读移除（本机 + 云端）。

@@ -19,23 +19,10 @@ class SocialApi {
 
   String? get _uid => _client.auth.currentUser?.id;
 
-  // —— admonitions（谏言）——
+  // —— admonitions（已下线）——
 
   Future<List<AdmonitionItem>> fetchAdmonitions({int limit = 30}) async {
-    final rows = await _client
-        .from('notes')
-        .select('id, title, body, format, listed_at')
-        .eq('kind', 'admonition')
-        .eq('listing_status', 'listed')
-        .is_('deleted_at', null)
-        .order('listed_at', ascending: false)
-        .limit(limit);
-    final out = <AdmonitionItem>[];
-    for (final r in (rows as List)) {
-      final item = AdmonitionItem.fromMap(Map<String, dynamic>.from(r as Map));
-      if (item.id.isNotEmpty) out.add(item);
-    }
-    return out;
+    return const [];
   }
 
   // —— profiles ——
@@ -180,7 +167,7 @@ class SocialApi {
           'note_stats(view_count, recommend_count, comment_count)',
         )
         .is_('deleted_at', null)
-        .eq('kind', 'article')
+        .in_('kind', [kNoteKindInsight, 'article'])
         .in_('owner_id', ids)
         .order('listed_at', ascending: false)
         .limit(limit);
@@ -369,7 +356,10 @@ class SocialApi {
           .maybeSingle();
       if (row != null) {
         if (row['deleted_at'] != null) return ArticleAvailability.deleted;
-        if ('${row['kind']}' != 'article') return ArticleAvailability.delisted;
+        final rk = '${row['kind']}';
+        if (rk != kNoteKindInsight && rk != 'article') {
+          return ArticleAvailability.delisted;
+        }
         return ArticleAvailability.ok;
       }
     } catch (_) {}
@@ -407,7 +397,8 @@ class SocialApi {
       final map = Map<String, dynamic>.from(r as Map);
       final id = '${map['id'] ?? ''}';
       if (id.isEmpty) continue;
-      if ('${map['kind']}' != 'article') {
+      final mk = '${map['kind']}';
+      if (mk != kNoteKindInsight && mk != 'article') {
         byId[id] = MarketplaceArticle(
           noteUuid: id,
           title: '${map['title'] ?? ''}'.trim().isEmpty
@@ -671,6 +662,7 @@ class SocialApi {
             : '${m['comment_id']}',
         readAt: readAt,
         actorNickname: profiles[aid]?.displayName ?? '',
+        actorAvatarUrl: profiles[aid]?.avatarUrl ?? '',
         noteTitle: titles[nid] ?? '',
       );
     }).toList();

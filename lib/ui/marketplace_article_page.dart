@@ -1,15 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_quill/flutter_quill.dart' hide Text;
+import 'package:flutter_tts/flutter_tts.dart';
 import 'package:provider/provider.dart';
 
 import '../auth/auth_service.dart';
 import '../domain/models.dart';
+import '../domain/note_title.dart';
 import '../social/avatar_io.dart';
 import '../social/social_api.dart';
 import '../social/social_models.dart';
 import '../state/app_store.dart';
 import '../sync/sync_service.dart';
 import 'article_feed_card.dart';
+import 'avatar_preview.dart';
 import 'busy.dart';
 import 'format.dart';
 import 'note_editor_page.dart';
@@ -17,6 +20,7 @@ import 'note_quill.dart';
 import 'open_article.dart';
 import 'quill_image_embed.dart';
 import 'widgets/cover_image.dart';
+import 'widgets/pinyin_text.dart';
 import 'widgets/user_avatar.dart';
 
 /// 文章详情：作者头像可点进作者文章列表；本人可编辑本机笔记。
@@ -35,7 +39,9 @@ class MarketplaceArticlePage extends StatefulWidget {
 }
 
 class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
-  late final QuillController _quill;
+  late MarketplaceArticle _article;
+  MarketplaceArticle? _rootArticle;
+  late QuillController _quill;
   final _focus = FocusNode();
   final _scroll = ScrollController();
   final _commentInput = TextEditingController();
@@ -49,15 +55,23 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
   bool _loadingSocial = true;
   ArticleComment? _replyingTo;
   UserProfile? _author;
+  List<MarketplaceArticle> _chapters = const [];
+  bool _tocOpen = false;
+  bool _switching = false;
+  final FlutterTts _tts = FlutterTts();
+  bool _ttsReady = false;
+  bool _ttsSpeaking = false;
+  bool _ttsPaused = false;
+  bool _showPinyin = false;
 
   bool get _isSelf {
     final me = AuthService.instance.currentUser?.id ?? '';
-    final oid = widget.article.ownerId.trim();
+    final oid = _article.ownerId.trim();
     return me.isNotEmpty && oid.isNotEmpty && me == oid;
   }
 
   Note? _localNote(AppStore store) {
-    final uuid = widget.article.noteUuid.trim();
+    final uuid = _article.noteUuid.trim();
     if (uuid.isEmpty) return null;
     for (final n in store.notes) {
       if (n.uuid == uuid) return n;
@@ -65,26 +79,231 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
     return null;
   }
 
+  String get _rootId {
+    final parent = (_article.parentUuid ?? '').trim();
+    if (parent.isNotEmpty) return parent;
+    return _article.noteUuid;
+  }
+
   @override
   void initState() {
     super.initState();
-    final a = widget.article;
-    _recommendCount = a.recommendCount;
-    _commentCount = a.commentCount;
+    _article = widget.article;
+    if (!_article.isChapter) {
+      _rootArticle = _article;
+    }
+    _recommendCount = _article.recommendCount;
+    _commentCount = _article.commentCount;
     _quill = QuillController(
-      document: documentFromBody(a.body, format: a.format),
+      document: documentFromBody(_article.body, format: _article.format),
       selection: const TextSelection.collapsed(offset: 0),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      context.read<AppStore>().recordArticleOpen(widget.article);
+      context.read<AppStore>().recordArticleOpen(_article);
     });
     _loadSocial();
     _loadAuthor();
+    _loadChapters();
+    _initTts();
+  }
+
+  Future<void> _initTts() async {
+    try {
+      await _tts.setLanguage('zh-CN');
+      await _tts.setSpeechRate(0.45);
+      await _tts.setVolume(1.0);
+      await _tts.setPitch(1.0);
+      _tts.setStartHandler(() {
+        if (!mounted) return;
+        setState(() {
+          _ttsSpeaking = true;
+          _ttsPaused = false;
+        });
+      });
+      _tts.setCompletionHandler(() {
+        if (!mounted) return;
+        setState(() {
+          _ttsSpeaking = false;
+          _ttsPaused = false;
+        });
+      });
+      _tts.setCancelHandler(() {
+        if (!mounted) return;
+        setState(() {
+          _ttsSpeaking = false;
+          _ttsPaused = false;
+        });
+      });
+      _tts.setPauseHandler(() {
+        if (!mounted) return;
+        setState(() {
+          _ttsSpeaking = true;
+          _ttsPaused = true;
+        });
+      });
+      _tts.setContinueHandler(() {
+        if (!mounted) return;
+        setState(() {
+          _ttsSpeaking = true;
+          _ttsPaused = false;
+        });
+      });
+      if (mounted) setState(() => _ttsReady = true);
+    } catch (_) {
+      if (mounted) setState(() => _ttsReady = false);
+    }
+  }
+
+  String _readAloudText() {
+    final title = _article.displayTitle.trim();
+    final plain = plainTextFromNoteBody(_article.body)
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    return [if (title.isNotEmpty) title, if (plain.isNotEmpty) plain]
+        .join('。');
+  }
+
+  Future<void> _stopTts() async {
+    try {
+      await _tts.stop();
+    } catch (_) {}
+    if (mounted) {
+      setState(() {
+        _ttsSpeaking = false;
+        _ttsPaused = false;
+      });
+    }
+  }
+
+  Future<void> _toggleTts() async {
+    if (!_ttsReady) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('本机暂不支持朗读')),
+      );
+      return;
+    }
+    if (_ttsSpeaking && !_ttsPaused) {
+      try {
+        await _tts.pause();
+      } catch (_) {
+        await _stopTts();
+      }
+      return;
+    }
+    if (_ttsSpeaking && _ttsPaused) {
+      try {
+        await _tts.speak(_readAloudText());
+      } catch (_) {
+        await _stopTts();
+      }
+      return;
+    }
+    final text = _readAloudText();
+    if (text.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('没有可朗读的正文')),
+      );
+      return;
+    }
+    try {
+      await _tts.speak(text);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('朗读失败：$e')),
+      );
+    }
+  }
+
+  Future<void> _loadChapters() async {
+    try {
+      final sync = SyncService(db: context.read<AppStore>().db);
+      final list = await sync.fetchChapters(_rootId);
+      if (!mounted) return;
+      setState(() => _chapters = list);
+      if (_rootArticle == null) {
+        final root = await sync.fetchArticleById(_rootId);
+        if (!mounted) return;
+        if (root != null) setState(() => _rootArticle = root);
+      }
+    } catch (_) {}
+  }
+
+  /// 同页切换章节 / 序言，不 push 新路由。
+  Future<void> _switchArticle(MarketplaceArticle next) async {
+    final id = next.noteUuid.trim();
+    if (id.isEmpty || id == _article.noteUuid || _switching) return;
+    await _stopTts();
+    setState(() => _switching = true);
+    try {
+      var target = next;
+      // 目录项若正文为空则补拉全文
+      if (target.body.trim().isEmpty) {
+        final sync = SyncService(db: context.read<AppStore>().db);
+        final full = await sync.fetchArticleById(id);
+        if (full != null) target = full;
+      }
+      if (!mounted) return;
+      final status = await SocialApi.instance.resolveArticleAvailability(
+        target.noteUuid,
+        hintDeleted: target.deleted,
+        hintDelisted: target.delisted,
+      );
+      if (!mounted) return;
+      if (status != ArticleAvailability.ok) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(status.userMessage)),
+        );
+        return;
+      }
+      final oldQuill = _quill;
+      _quill = QuillController(
+        document: documentFromBody(target.body, format: target.format),
+        selection: const TextSelection.collapsed(offset: 0),
+      );
+      oldQuill.dispose();
+      setState(() {
+        _article = target;
+        if (!target.isChapter) _rootArticle = target;
+        _recommendCount = target.recommendCount;
+        _commentCount = target.commentCount;
+        _liked = false;
+        _favorited = false;
+        _comments = const [];
+        _replyingTo = null;
+        _loadingSocial = true;
+        _commentInput.clear();
+      });
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+      context.read<AppStore>().recordArticleOpen(target);
+      await _loadSocial();
+    } finally {
+      if (mounted) setState(() => _switching = false);
+    }
+  }
+
+  Future<void> _openChapter(MarketplaceArticle ch) => _switchArticle(ch);
+
+  Future<void> _backToIntro() async {
+    var root = _rootArticle;
+    if (root == null || root.noteUuid != _rootId) {
+      try {
+        final sync = SyncService(db: context.read<AppStore>().db);
+        root = await sync.fetchArticleById(_rootId);
+        if (root != null && mounted) {
+          setState(() => _rootArticle = root);
+        }
+      } catch (_) {}
+    }
+    if (root == null || !mounted) return;
+    await _switchArticle(root);
   }
 
   Future<void> _loadAuthor() async {
-    final oid = widget.article.ownerId.trim();
+    final oid = _article.ownerId.trim();
     if (oid.isEmpty) return;
     try {
       final p = await SocialApi.instance.fetchProfile(oid);
@@ -94,7 +313,7 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
   }
 
   Future<void> _loadSocial() async {
-    final id = widget.article.noteUuid;
+    final id = _article.noteUuid;
     try {
       final liked = await SocialApi.instance.hasRecommended(id);
       final favorited = await SocialApi.instance.hasFavorited(id);
@@ -129,6 +348,7 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
 
   @override
   void dispose() {
+    _tts.stop();
     _focus.dispose();
     _scroll.dispose();
     _commentInput.dispose();
@@ -137,11 +357,11 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
   }
 
   Future<void> _openAuthor() async {
-    final oid = widget.article.ownerId.trim();
+    final oid = _article.ownerId.trim();
     if (oid.isEmpty) return;
     await Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => _AuthorArticlesPage(ownerId: oid),
+        builder: (_) => AuthorArticlesPage(ownerId: oid),
       ),
     );
   }
@@ -149,7 +369,11 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
   Future<void> _editLocal(Note note) async {
     await Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => NoteEditorPage(noteId: note.id),
+        builder: (_) => NoteEditorPage(
+          noteId: note.id,
+          initialKind: kNoteKindInsight,
+          initialParentUuid: note.parentUuid,
+        ),
       ),
     );
   }
@@ -196,8 +420,8 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
         context,
         message: _liked ? '取消推荐…' : '推荐中…',
         task: () => SocialApi.instance.toggleRecommend(
-          noteId: widget.article.noteUuid,
-          ownerId: widget.article.ownerId,
+          noteId: _article.noteUuid,
+          ownerId: _article.ownerId,
         ),
       );
       if (!mounted) return;
@@ -226,7 +450,7 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
         context,
         message: _favorited ? '取消收藏…' : '收藏中…',
         task: () =>
-            SocialApi.instance.toggleFavorite(widget.article.noteUuid),
+            SocialApi.instance.toggleFavorite(_article.noteUuid),
       );
       if (!mounted) return;
       setState(() => _favorited = on);
@@ -259,9 +483,9 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
         context,
         message: '发送中…',
         task: () => SocialApi.instance.addComment(
-          noteId: widget.article.noteUuid,
+          noteId: _article.noteUuid,
           body: text,
-          noteOwnerId: widget.article.ownerId,
+          noteOwnerId: _article.ownerId,
           parentId: _replyingTo?.parentId ?? _replyingTo?.id,
           replyToUserId: _replyingTo?.authorId,
         ),
@@ -314,18 +538,40 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
         children: [
           Row(
             children: [
-              UserAvatar(
-                url: c.authorAvatarUrl,
-                nickname: c.authorNickname,
-                radius: 14,
+              GestureDetector(
+                onTap: () {
+                  final id = c.authorId.trim();
+                  if (id.isEmpty) return;
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => AuthorArticlesPage(ownerId: id),
+                    ),
+                  );
+                },
+                child: UserAvatar(
+                  url: c.authorAvatarUrl,
+                  nickname: c.authorNickname,
+                  radius: 14,
+                ),
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: Text(
-                  c.authorNickname.isEmpty ? '用户' : c.authorNickname,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 13,
+                child: GestureDetector(
+                  onTap: () {
+                    final id = c.authorId.trim();
+                    if (id.isEmpty) return;
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => AuthorArticlesPage(ownerId: id),
+                      ),
+                    );
+                  },
+                  child: Text(
+                    c.authorNickname.isEmpty ? '用户' : c.authorNickname,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                    ),
                   ),
                 ),
               ),
@@ -345,10 +591,16 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
           const SizedBox(height: 6),
           Text(c.body, style: const TextStyle(fontSize: 14, height: 1.4)),
           Align(
-            alignment: Alignment.centerRight,
+            alignment: Alignment.centerLeft,
             child: TextButton(
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                minimumSize: const Size(0, 0),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                foregroundColor: const Color(0xFF666666),
+              ),
               onPressed: () => setState(() => _replyingTo = c),
-              child: const Text('回复'),
+              child: const Text('回复', style: TextStyle(fontSize: 12)),
             ),
           ),
         ],
@@ -358,12 +610,15 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
 
   @override
   Widget build(BuildContext context) {
-    final article = widget.article;
+    final article = _article;
     final store = context.watch<AppStore>();
     final local = _isSelf ? _localNote(store) : null;
-    final coverUrl = (local?.coverUrl.trim().isNotEmpty == true)
-        ? local!.coverUrl
-        : article.coverUrl;
+    final isChapter = article.isChapter;
+    final coverUrl = isChapter
+        ? ''
+        : ((local?.coverUrl.trim().isNotEmpty == true)
+            ? local!.coverUrl
+            : article.coverUrl);
     final nick = _author?.displayName.trim().isNotEmpty == true
         ? _author!.displayName
         : (_isSelf
@@ -374,11 +629,31 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
             _author?.avatarUrl ??
             '')
         : (_author?.avatarUrl ?? '');
+    final chapterIndex = isChapter
+        ? _chapters.indexWhere((c) => c.noteUuid == article.noteUuid)
+        : -1;
+    final chapterPos = chapterIndex >= 0 ? chapterIndex + 1 : null;
+    final prev = chapterIndex > 0 ? _chapters[chapterIndex - 1] : null;
+    final next = chapterIndex >= 0 && chapterIndex < _chapters.length - 1
+        ? _chapters[chapterIndex + 1]
+        : (!isChapter && _chapters.isNotEmpty ? _chapters.first : null);
 
     return Scaffold(
       appBar: AppBar(
         title: Text(article.displayTitle),
         actions: [
+          TextButton(
+            onPressed: () => setState(() => _showPinyin = !_showPinyin),
+            child: Text(_showPinyin ? '关注音' : '注音'),
+          ),
+          TextButton(
+            onPressed: _toggleTts,
+            child: Text(
+              !_ttsSpeaking
+                  ? '朗读'
+                  : (_ttsPaused ? '继续' : '暂停'),
+            ),
+          ),
           if (local != null) ...[
             TextButton(
               onPressed: () => _editLocal(local),
@@ -408,6 +683,53 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
                     borderRadius: 10,
                   ),
                   const SizedBox(height: 14),
+                ],
+                Builder(
+                  builder: (context) {
+                    final titleText = article.displayTitle.trim().isEmpty
+                        ? '感悟'
+                        : article.displayTitle.trim();
+                    final titleStyle = Theme.of(context)
+                        .textTheme
+                        .headlineSmall
+                        ?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          height: 1.35,
+                          color: const Color(0xFF1A1A1A),
+                        );
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: _showPinyin
+                          ? PinyinText(titleText, style: titleStyle)
+                          : Text(titleText, style: titleStyle),
+                    );
+                  },
+                ),
+                if (isChapter && _chapters.isNotEmpty) ...[
+                  Row(
+                    children: [
+                      TextButton(
+                        onPressed: (prev == null || _switching)
+                            ? null
+                            : () => _openChapter(prev),
+                        child: const Text('上一章'),
+                      ),
+                      Expanded(
+                        child: Text(
+                          '第 ${chapterPos ?? "?"} / ${_chapters.length} 章',
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: (next == null || _switching)
+                            ? null
+                            : () => _openChapter(next),
+                        child: const Text('下一章'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
                 ],
                 if (article.ownerId.trim().isNotEmpty)
                   InkWell(
@@ -446,19 +768,89 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 const SizedBox(height: 12),
-                QuillEditor(
-                  controller: _quill,
-                  focusNode: _focus,
-                  scrollController: ScrollController(),
-                  scrollable: false,
-                  padding: EdgeInsets.zero,
-                  autoFocus: false,
-                  readOnly: true,
-                  expands: false,
-                  showCursor: false,
-                  enableInteractiveSelection: true,
-                  embedBuilders: kNoteEmbedBuilders,
-                ),
+                if (_showPinyin)
+                  PinyinText(
+                    plainTextFromNoteBody(
+                      _article.body,
+                    ),
+                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                          fontSize: 16,
+                          height: 1.2,
+                          color: const Color(0xFF222222),
+                        ),
+                  )
+                else
+                  QuillEditor(
+                    controller: _quill,
+                    focusNode: _focus,
+                    scrollController: ScrollController(),
+                    scrollable: false,
+                    padding: EdgeInsets.zero,
+                    autoFocus: false,
+                    readOnly: true,
+                    expands: false,
+                    showCursor: false,
+                    enableInteractiveSelection: true,
+                    embedBuilders: kNoteEmbedBuilders,
+                  ),
+                if (_chapters.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  const Divider(height: 1),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      if (!isChapter)
+                        TextButton(
+                          onPressed: (next == null || _switching)
+                              ? null
+                              : () => _openChapter(next),
+                          child: const Text('阅读第 1 章'),
+                        ),
+                      if (isChapter) ...[
+                        TextButton(
+                          onPressed: (prev == null || _switching)
+                              ? null
+                              : () => _openChapter(prev),
+                          child: const Text('上一章'),
+                        ),
+                        TextButton(
+                          onPressed: (next == null || _switching)
+                              ? null
+                              : () => _openChapter(next),
+                          child: const Text('下一章'),
+                        ),
+                      ],
+                      const Spacer(),
+                      TextButton(
+                        onPressed: () =>
+                            setState(() => _tocOpen = !_tocOpen),
+                        child: Text(_tocOpen ? '收起目录' : '目录'),
+                      ),
+                    ],
+                  ),
+                  if (_tocOpen) ...[
+                    if (isChapter)
+                      ListTile(
+                        dense: true,
+                        title: const Text('返回简介 / 序言'),
+                        onTap: _switching ? null : _backToIntro,
+                      ),
+                    ...List.generate(_chapters.length, (i) {
+                      final c = _chapters[i];
+                      final cur = c.noteUuid == article.noteUuid;
+                      return ListTile(
+                        dense: true,
+                        leading: Text('${i + 1}'),
+                        title: Text(
+                          cur ? '${c.displayTitle}（当前）' : c.displayTitle,
+                        ),
+                        onTap: (cur || _switching)
+                            ? null
+                            : () => _openChapter(c),
+                      );
+                    }),
+                  ],
+                ],
                 const SizedBox(height: 16),
                 Row(
                   children: [
@@ -561,17 +953,17 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
   }
 }
 
-/// 作者文章列表（由头像/昵称点入）。
-class _AuthorArticlesPage extends StatefulWidget {
-  const _AuthorArticlesPage({required this.ownerId});
+/// 作者文章列表（由头像/昵称点入；「我的」同构）。
+class AuthorArticlesPage extends StatefulWidget {
+  const AuthorArticlesPage({super.key, required this.ownerId});
 
   final String ownerId;
 
   @override
-  State<_AuthorArticlesPage> createState() => _AuthorArticlesPageState();
+  State<AuthorArticlesPage> createState() => _AuthorArticlesPageState();
 }
 
-class _AuthorArticlesPageState extends State<_AuthorArticlesPage> {
+class _AuthorArticlesPageState extends State<AuthorArticlesPage> {
   bool _loading = true;
   String? _error;
   List<MarketplaceArticle> _articles = const [];
@@ -703,39 +1095,31 @@ class _AuthorArticlesPageState extends State<_AuthorArticlesPage> {
       child: Column(
         children: [
           GestureDetector(
-            onTap: _isSelf ? _changeAvatar : null,
-            child: Column(
-              children: [
-                UserAvatar(url: avatar, nickname: nick, radius: 40),
-                if (_isSelf)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 6),
-                    child: Text(
-                      '点击更换头像',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Color(0xFF888888),
-                      ),
-                    ),
-                  ),
-                const SizedBox(height: 10),
-                Text(
-                  nick,
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                if (!_isSelf && widget.ownerId.trim().isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  FilledButton(
-                    onPressed: _followBusy ? null : _toggleFollow,
-                    child: Text(_following ? '已留意' : '留意'),
-                  ),
-                ],
-              ],
+            onTap: () {
+              showAvatarPreview(
+                context,
+                nickname: nick,
+                avatarUrl: avatar,
+                onChangeAvatar: _isSelf ? _changeAvatar : null,
+              );
+            },
+            child: UserAvatar(url: avatar, nickname: nick, radius: 40),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            nick,
+            style: const TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
             ),
           ),
+          if (!_isSelf && widget.ownerId.trim().isNotEmpty) ...[
+            const SizedBox(height: 12),
+            FilledButton(
+              onPressed: _followBusy ? null : _toggleFollow,
+              child: Text(_following ? '已留意' : '留意'),
+            ),
+          ],
           const SizedBox(height: 16),
           const Divider(height: 1),
         ],
@@ -743,7 +1127,7 @@ class _AuthorArticlesPageState extends State<_AuthorArticlesPage> {
     );
 
     return Scaffold(
-      appBar: AppBar(title: const Text('作者文章')),
+      appBar: AppBar(title: Text(_isSelf ? '我的感悟' : '作者文章')),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _error != null

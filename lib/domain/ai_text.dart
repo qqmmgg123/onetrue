@@ -1,21 +1,27 @@
 import 'dart:convert';
 
-/// 把「文章/备忘」等中文或别名归一成 kind 码。
+/// 把中文/别名/旧英文归一成 v2 kind：thought / practice / insight。
 String? normalizeNoteKind(String raw, {bool allowAdmonition = false}) {
   final original = raw.trim();
   if (original.isEmpty) return null;
   final k = original.toLowerCase();
   const map = {
-    'note': 'note',
-    '笔记': 'note',
-    '随笔': 'note',
-    'memo': 'memo',
-    '备忘': 'memo',
-    'schedule': 'schedule',
-    '日常': 'schedule',
-    '日程': 'schedule',
-    'article': 'article',
-    '文章': 'article',
+    'thought': 'thought',
+    '念头': 'thought',
+    'note': 'thought',
+    '笔记': 'thought',
+    '随笔': 'thought',
+    'practice': 'practice',
+    '践行': 'practice',
+    'memo': 'practice',
+    '备忘': 'practice',
+    'schedule': 'practice',
+    '日常': 'practice',
+    '日程': 'practice',
+    'insight': 'insight',
+    '感悟': 'insight',
+    'article': 'insight',
+    '文章': 'insight',
     'admonition': 'admonition',
     '谏言': 'admonition',
   };
@@ -27,41 +33,43 @@ String? normalizeNoteKind(String raw, {bool allowAdmonition = false}) {
 /// 从用户话里推断目标形态。
 String? inferKindFromUserText(String text) {
   final t = text;
-  if (RegExp(r'改成文章|换成文章|类型改成文章|改成\s*article', caseSensitive: false)
-      .hasMatch(t)) {
-    return 'article';
-  }
-  if (RegExp(r'改成备忘|换成备忘|类型改成备忘|改成\s*memo', caseSensitive: false)
-      .hasMatch(t)) {
-    return 'memo';
-  }
   if (RegExp(
-    r'改成日常|换成日常|改成日程|类型改成日常|改成\s*schedule',
+    r'改成感悟|换成感悟|改成文章|换成文章|类型改成感悟|改成\s*insight|改成\s*article',
     caseSensitive: false,
   ).hasMatch(t)) {
-    return 'schedule';
+    return 'insight';
   }
-  if (RegExp(r'改成笔记|换成笔记|类型改成笔记|改成\s*note', caseSensitive: false)
-      .hasMatch(t)) {
-    return 'note';
+  if (RegExp(
+    r'改成践行|换成践行|改成备忘|换成备忘|改成日常|换成日常|改成日程|改成\s*practice|改成\s*memo|改成\s*schedule',
+    caseSensitive: false,
+  ).hasMatch(t)) {
+    return 'practice';
+  }
+  if (RegExp(
+    r'改成念头|换成念头|改成笔记|换成笔记|类型改成念头|改成\s*thought|改成\s*note',
+    caseSensitive: false,
+  ).hasMatch(t)) {
+    return 'thought';
   }
   if (RegExp(r'改成谏言|换成谏言|类型改成谏言').hasMatch(t)) {
-    return 'admonition';
+    return null;
   }
 
-  if (t.contains('备忘') &&
+  if ((t.contains('践行') || t.contains('备忘')) &&
       (RegExp(r'写|记|加|新建|创建').hasMatch(t) || looksLikeWriteRequest(t))) {
-    return 'memo';
+    return 'practice';
   }
-  if (t.contains('文章') && looksLikeWriteRequest(t)) return 'article';
+  if ((t.contains('感悟') || t.contains('文章')) && looksLikeWriteRequest(t)) {
+    return 'insight';
+  }
   if (RegExp(r'日常|日程').hasMatch(t) &&
       (RegExp(r'写|安排|新建|创建').hasMatch(t) || looksLikeWriteRequest(t))) {
-    return 'schedule';
+    return 'practice';
   }
-  if (t.contains('笔记') &&
+  if ((t.contains('念头') || t.contains('笔记')) &&
       looksLikeWriteRequest(t) &&
-      !RegExp(r'文章|备忘|日常|日程').hasMatch(t)) {
-    return 'note';
+      !RegExp(r'感悟|文章|践行|备忘|日常|日程').hasMatch(t)) {
+    return 'thought';
   }
   return null;
 }

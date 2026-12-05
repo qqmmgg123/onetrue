@@ -12,7 +12,7 @@ class NoteRemindersPage extends StatelessWidget {
   const NoteRemindersPage({super.key});
 
   DateTime? _remindAt(Note n) {
-    if (n.kind == kNoteKindSchedule && n.scheduleAt != null) {
+    if (n.isScheduledPractice) {
       final start =
           n.scheduleAt!.isUtc ? n.scheduleAt!.toLocal() : n.scheduleAt!;
       final off = n.remindOffsetMin < 0 ? 0 : n.remindOffsetMin;
@@ -27,11 +27,8 @@ class NoteRemindersPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final store = context.watch<AppStore>();
-    final memos = store.notes
-        .where(
-          (n) => n.kind == kNoteKindMemo || n.kind == kNoteKindSchedule,
-        )
-        .toList();
+    final memos =
+        store.notes.where((n) => n.isPractice).toList();
     final now = DateTime.now();
 
     final upcoming = <Note>[];
@@ -59,7 +56,7 @@ class NoteRemindersPage extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
         children: [
           if (memos.isEmpty)
-            const Text('还没有待办。可在「作为 → 新笔记」添加备忘或日程，或让对话帮你记。'),
+            const Text('还没有待办。在「当下」添加已排期的践行，或让对话帮你记。'),
           if (upcoming.isNotEmpty) ...[
             Text('未到点', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 8),
@@ -122,7 +119,7 @@ class _NoteRemTile extends StatelessWidget {
     return ListTile(
       contentPadding: EdgeInsets.zero,
       leading: Icon(
-        note.kind == kNoteKindSchedule
+        note.isScheduledPractice
             ? Icons.event_outlined
             : Icons.notifications_none,
       ),

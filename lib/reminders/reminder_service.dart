@@ -278,7 +278,7 @@ class ReminderService {
 
     for (final note in notes) {
       // 备忘不再排本地提醒；仅日程（含重复展开）。
-      if (note.kind != kNoteKindSchedule || note.scheduleAt == null) {
+      if (!note.isScheduledPractice) {
         continue;
       }
       final fires = <DateTime>[];

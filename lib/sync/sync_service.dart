@@ -309,7 +309,7 @@ class SyncService {
       'updated_at': updatedAt,
       'deleted_at': row['deleted_at'],
       'owner_id': _settings.ownerId,
-      'kind': row['kind'] ?? 'note',
+      'kind': row['kind'] ?? 'thought',
       'title': row['title'] ?? '',
       'body': row['body'] ?? '',
       'format': row['format'] ?? 'plain',
@@ -329,8 +329,33 @@ class SyncService {
       'sort_order': row['sort_order'] ?? 0,
       'pinned_at': row['pinned_at'],
       'completed_at': row['completed_at'],
+      'completed_occurrences': _decodeJsonList(row['completed_occurrences']),
       'source_note_uuids': sourceUuids,
     };
+  }
+
+  List<dynamic> _decodeJsonList(Object? raw) {
+    if (raw == null) return <dynamic>[];
+    if (raw is List) return List<dynamic>.from(raw);
+    try {
+      final d = jsonDecode('$raw');
+      return d is List ? List<dynamic>.from(d) : <dynamic>[];
+    } catch (_) {
+      return <dynamic>[];
+    }
+  }
+
+  String _encodeJsonList(Object? raw) {
+    if (raw == null) return '[]';
+    if (raw is String) {
+      final s = raw.trim();
+      return s.isEmpty ? '[]' : s;
+    }
+    try {
+      return jsonEncode(raw);
+    } catch (_) {
+      return '[]';
+    }
   }
 
   Future<bool> _upsertByUuid(
@@ -381,7 +406,7 @@ class SyncService {
     return _upsertByUuid(
       uuid,
       {
-        'kind': remote['kind'] ?? 'note',
+        'kind': remote['kind'] ?? 'thought',
         'title': remote['title'] ?? '',
         'body': remote['body'] ?? '',
         'format': remote['format'] ?? 'plain',
@@ -413,6 +438,8 @@ class SyncService {
         'completed_at': remote['completed_at'] == null
             ? null
             : _normalizeRemote(remote['completed_at']),
+        'completed_occurrences':
+            _encodeJsonList(remote['completed_occurrences']),
         'source_note_uuids': sourceStr,
         'updated_at': remoteUpdated,
         'recur_count': remote['recur_count'],
@@ -434,7 +461,7 @@ class SyncService {
     return const [];
   }
 
-  /// 市集：全部文章（anon/authenticated 可读 kind=article；不再要求 listed）。
+  /// 市集：全部感悟（anon/authenticated 可读 kind=insight；不再要求 listed）。
   Future<List<MarketplaceArticle>> fetchListedArticles({
     String? city,
     String? ownerId,
@@ -451,10 +478,12 @@ class SyncService {
         .from('notes')
         .select(
           'id, title, body, format, city, cover_url, listed_at, owner_id, '
+          'parent_uuid, sort_order, '
           'note_stats(view_count, recommend_count, comment_count)',
         )
         .is_('deleted_at', null)
-        .eq('kind', 'article');
+        .eq('kind', 'insight')
+        .is_('parent_uuid', null);
 
     if (ownerFilter.isNotEmpty) {
       query = query.eq('owner_id', ownerFilter);
@@ -472,8 +501,10 @@ class SyncService {
       final map = Map<String, dynamic>.from(row as Map);
       return _articleFromMap(map);
     }).toList();
-    // 热度排序：推荐/评论/浏览 + 新鲜度
-    list.sort((a, b) => b.hotScore.compareTo(a.hotScore));
+    // 推荐流按热度；指定作者时保持 listed_at 新→旧
+    if (ownerFilter.isEmpty) {
+      list.sort((a, b) => b.hotScore.compareTo(a.hotScore));
+    }
     return list;
   }
 
@@ -506,6 +537,7 @@ class SyncService {
           ? statsMap['comment_count'] as int
           : int.tryParse('${statsMap['comment_count']}') ?? 0;
     }
+    final parentRaw = '${map['parent_uuid'] ?? ''}'.trim();
     return MarketplaceArticle(
       noteUuid: '${map['id'] ?? ''}',
       title: '${map['title'] ?? ''}',
@@ -515,10 +547,57 @@ class SyncService {
       coverUrl: '${map['cover_url'] ?? ''}',
       listedAt: listedAt,
       ownerId: '${map['owner_id'] ?? ''}',
+      parentUuid: parentRaw.isEmpty ? null : parentRaw,
+      sortOrder: map['sort_order'] is int
+          ? map['sort_order'] as int
+          : int.tryParse('${map['sort_order']}') ?? 0,
       viewCount: viewCount,
       recommendCount: recommendCount,
       commentCount: commentCount,
     );
+  }
+
+  /// 按 id 拉取一篇感悟（含章节正文）。
+  Future<MarketplaceArticle?> fetchArticleById(String noteUuid) async {
+    final id = noteUuid.trim();
+    if (id.isEmpty || !BakedEnv.hasSupabase) return null;
+    await _settings.load();
+    final row = await _client
+        .from('notes')
+        .select(
+          'id, title, body, format, city, cover_url, listed_at, owner_id, '
+          'parent_uuid, sort_order, '
+          'note_stats(view_count, recommend_count, comment_count)',
+        )
+        .is_('deleted_at', null)
+        .eq('kind', 'insight')
+        .eq('id', id)
+        .maybeSingle();
+    if (row == null) return null;
+    return _articleFromMap(Map<String, dynamic>.from(row));
+  }
+
+  /// 某感悟下的章节目录。
+  Future<List<MarketplaceArticle>> fetchChapters(String parentUuid) async {
+    final pid = parentUuid.trim();
+    if (pid.isEmpty) return const [];
+    await _settings.load();
+    if (!BakedEnv.hasSupabase) return const [];
+    final rows = await _client
+        .from('notes')
+        .select(
+          'id, title, body, format, city, cover_url, listed_at, owner_id, '
+          'parent_uuid, sort_order, '
+          'note_stats(view_count, recommend_count, comment_count)',
+        )
+        .is_('deleted_at', null)
+        .eq('kind', 'insight')
+        .eq('parent_uuid', pid)
+        .order('sort_order', ascending: true)
+        .limit(200);
+    return (rows as List)
+        .map((row) => _articleFromMap(Map<String, dynamic>.from(row as Map)))
+        .toList();
   }
 
   /// 非作者访问：累计文章浏览次数。
@@ -537,7 +616,9 @@ class SyncService {
           .maybeSingle();
       if (note == null) return;
       if (note['deleted_at'] != null) return;
-      if ('${note['kind']}' != 'article') return;
+      if ('${note['kind']}' != 'insight' && '${note['kind']}' != 'article') {
+        return;
+      }
       if (viewer.isNotEmpty && '${note['owner_id']}' == viewer) return;
 
       final existing = await _client

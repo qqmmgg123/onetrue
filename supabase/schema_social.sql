@@ -136,7 +136,7 @@ create policy comments_public_read on public.article_comments
       where n.id = note_id
         and n.deleted_at is null
         and n.listing_status = 'listed'
-        and n.kind = 'article'
+        and n.kind = 'insight'
     )
   );
 
@@ -150,7 +150,7 @@ create policy comments_owner_insert on public.article_comments
       where n.id = note_id
         and n.deleted_at is null
         and n.listing_status = 'listed'
-        and n.kind = 'article'
+        and n.kind = 'insight'
     )
   );
 

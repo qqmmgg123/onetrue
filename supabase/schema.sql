@@ -29,6 +29,7 @@ create table if not exists public.notes (
   sort_order int not null default 0,
   pinned_at timestamptz,
   completed_at timestamptz,
+  completed_occurrences jsonb not null default '[]'::jsonb,
   source_note_uuids jsonb not null default '[]'::jsonb,
   updated_at timestamptz not null default now(),
   deleted_at timestamptz,
@@ -43,7 +44,7 @@ create table if not exists public.note_stats (
 create index if not exists idx_notes_owner on public.notes(owner_id);
 create index if not exists idx_notes_updated on public.notes(owner_id, updated_at);
 create index if not exists idx_notes_listed on public.notes(listing_status, listed_at desc)
-  where listing_status = 'listed' and deleted_at is null and kind = 'article';
+  where listing_status = 'listed' and deleted_at is null and kind = 'insight';
 create index if not exists idx_notes_city on public.notes(city)
   where deleted_at is null and listing_status = 'listed';
 
@@ -84,7 +85,7 @@ create policy notes_listed_articles_read on public.notes
   using (
     deleted_at is null
     and listing_status = 'listed'
-    and kind = 'article'
+    and kind = 'insight'
   );
 
 -- note_stats: owners manage; anyone can read stats for listed articles
@@ -115,7 +116,7 @@ create policy note_stats_listed_read on public.note_stats
       where n.id = note_id
         and n.deleted_at is null
         and n.listing_status = 'listed'
-        and n.kind = 'article'
+        and n.kind = 'insight'
     )
   );
 
@@ -130,7 +131,7 @@ create policy note_stats_listed_update on public.note_stats
       where n.id = note_id
         and n.deleted_at is null
         and n.listing_status = 'listed'
-        and n.kind = 'article'
+        and n.kind = 'insight'
     )
   )
   with check (
@@ -139,7 +140,7 @@ create policy note_stats_listed_update on public.note_stats
       where n.id = note_id
         and n.deleted_at is null
         and n.listing_status = 'listed'
-        and n.kind = 'article'
+        and n.kind = 'insight'
     )
   );
 
@@ -153,6 +154,6 @@ create policy note_stats_listed_insert on public.note_stats
       where n.id = note_id
         and n.deleted_at is null
         and n.listing_status = 'listed'
-        and n.kind = 'article'
+        and n.kind = 'insight'
     )
   );

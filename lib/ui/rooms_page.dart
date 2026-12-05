@@ -7,6 +7,7 @@ import '../social/avatar_io.dart';
 import '../state/app_store.dart';
 import 'article_feed_card.dart';
 import 'auth_page.dart';
+import 'avatar_preview.dart';
 import 'busy.dart';
 import 'city_utils.dart';
 import 'favorites_page.dart';
@@ -18,7 +19,7 @@ import 'recent_reads_page.dart';
 import 'social_inbox_page.dart';
 import 'widgets/user_avatar.dart';
 
-/// 阅读：推荐 / 留意 / 近期 / 收藏 / 我的 / 留言。
+/// 觉照：推荐 / 留意 / 近期 / 收藏 / 我的 / 留言。
 class RoomsPage extends StatefulWidget {
   const RoomsPage({super.key});
 
@@ -58,7 +59,7 @@ class _RoomsPageState extends State<RoomsPage>
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) =>
-            const NoteEditorPage(initialKind: kNoteKindArticle),
+            const NoteEditorPage(initialKind: kNoteKindInsight),
       ),
     );
   }
@@ -89,7 +90,7 @@ class _RoomsPageState extends State<RoomsPage>
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('阅读'),
+        title: const Text('觉照'),
         actions: [
           if (guest)
             TextButton(
@@ -98,20 +99,23 @@ class _RoomsPageState extends State<RoomsPage>
             )
           else
             IconButton(
-              tooltip: '写文章',
+              tooltip: '写感悟',
               icon: const Icon(Icons.add),
               onPressed: () => _openNewArticle(store),
             ),
         ],
         bottom: PreferredSize(
           preferredSize: const Size.fromHeight(40),
-          child: TabBar(
-            controller: _tabs,
-            isScrollable: true,
-            tabs: [
-              for (final label in _labels)
-                Tab(height: 36, text: label),
-            ],
+          child: Align(
+            alignment: Alignment.center,
+            child: TabBar(
+              controller: _tabs,
+              isScrollable: true,
+              tabs: [
+                for (final label in _labels)
+                  Tab(height: 36, text: label),
+              ],
+            ),
           ),
         ),
       ),
@@ -192,10 +196,10 @@ class _MarketplaceArticlesBodyState extends State<_MarketplaceArticlesBody> {
         padding: const EdgeInsets.fromLTRB(24, 48, 24, 24),
         child: Column(
           children: [
-            const Text('暂无文章。', textAlign: TextAlign.center),
+            const Text('暂无感悟。', textAlign: TextAlign.center),
             const SizedBox(height: 8),
             Text(
-              '有内容的用户发布后会出现在这里。登录后可在「我的」发布自己的文章。',
+              '有内容的用户发布后会出现在这里。登录后可在「我的」发布自己的感悟。',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
             ),
@@ -212,7 +216,11 @@ class _MyArticlesBody extends StatelessWidget {
   final AppStore store;
 
   List<Note> get _articles => store.notes
-      .where((n) => n.kind == kNoteKindArticle)
+      .where(
+        (n) =>
+            n.kind == kNoteKindInsight &&
+            (n.parentUuid == null || n.parentUuid!.isEmpty),
+      )
       .toList()
     ..sort((a, b) {
       final ta = a.updatedAt;
@@ -257,17 +265,15 @@ class _MyArticlesBody extends StatelessWidget {
       child: Column(
         children: [
           GestureDetector(
-            onTap: () => _changeAvatar(context),
-            child: Column(
-              children: [
-                UserAvatar(url: avatar, nickname: nick, radius: 40),
-                const SizedBox(height: 6),
-                const Text(
-                  '点击更换头像',
-                  style: TextStyle(fontSize: 12, color: Color(0xFF888888)),
-                ),
-              ],
-            ),
+            onTap: () {
+              showAvatarPreview(
+                context,
+                nickname: nick,
+                avatarUrl: avatar,
+                onChangeAvatar: () => _changeAvatar(context),
+              );
+            },
+            child: UserAvatar(url: avatar, nickname: nick, radius: 40),
           ),
           const SizedBox(height: 10),
           Text(
@@ -317,7 +323,7 @@ class _MyArticlesBody extends StatelessWidget {
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('删除这篇文章？'),
+          title: const Text('删除这条感悟？'),
           content: Text('确认删除「${a.displayTitle}」？删除后无法恢复。'),
           actions: [
             TextButton(
@@ -356,13 +362,13 @@ class _MyArticlesBody extends StatelessWidget {
         child: Column(
           children: [
             const Text(
-              '还没有文章。',
+              '还没有感悟。',
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 15),
             ),
             const SizedBox(height: 8),
             Text(
-              '点右上角「+」写成文章并发布后会出现在这里。',
+              '点右上角「+」写成感悟并发布后会出现在这里。',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
             ),
@@ -372,12 +378,12 @@ class _MyArticlesBody extends StatelessWidget {
                 Navigator.of(context).push(
                   MaterialPageRoute(
                     builder: (_) => const NoteEditorPage(
-                      initialKind: kNoteKindArticle,
+                      initialKind: kNoteKindInsight,
                     ),
                   ),
                 );
               },
-              child: const Text('去写文章'),
+              child: const Text('去写感悟'),
             ),
           ],
         ),

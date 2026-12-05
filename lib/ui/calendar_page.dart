@@ -8,20 +8,18 @@ import '../state/app_store.dart';
 import 'auth_page.dart';
 import 'busy.dart';
 import 'format.dart';
-import 'l2_side_drawer.dart';
+import 'memo_detail_page.dart';
 import 'note_editor_page.dart';
 
 class CalendarPage extends StatefulWidget {
-  const CalendarPage({super.key, this.drawerKey});
-
-  final GlobalKey<L2SideDrawerState>? drawerKey;
+  const CalendarPage({super.key});
 
   @override
   State<CalendarPage> createState() => _CalendarPageState();
 }
 
 class _CalendarPageState extends State<CalendarPage> {
-  static const _hourStart = 6;
+  static const _hourStart = 0;
   static const _hourEnd = 23;
 
   late DateTime _selected;
@@ -68,7 +66,7 @@ class _CalendarPageState extends State<CalendarPage> {
     );
   }
 
-  Future<void> _openNewSchedule(DateTime at, {String kind = kNoteKindSchedule}) {
+  Future<void> _openNewSchedule(DateTime at, {String kind = kNoteKindPractice}) {
     final store = context.read<AppStore>();
     if (store.isGuest) {
       return _openAuth();
@@ -102,6 +100,7 @@ class _CalendarPageState extends State<CalendarPage> {
     final newSchedule = localBase.add(toAt.difference(fromOccurrence));
     final newRemind = remindAtFromOffset(newSchedule, note.remindOffsetMin);
     if (!mounted) return;
+    // 与 Web 一致：松手后模态 loading，失败抛错供乐观定位回滚。
     await runBusy(
       context,
       message: '时间重新设置中…',
@@ -137,357 +136,95 @@ class _CalendarPageState extends State<CalendarPage> {
     final store = context.watch<AppStore>();
     final today = dateOnly(DateTime.now());
     final threeDays = _threeDays(_selected);
-    final monthFrom = DateTime(_selected.year, _selected.month - 1, 1);
-    final monthTo = DateTime(_selected.year, _selected.month + 2, 0, 23, 59, 59);
-    final sideNotes = _notesWindow(
-      store.notes,
-      from: monthFrom,
-      to: monthTo,
-    );
-    final selectedNotes = sideNotes[_selected] ?? const [];
 
-    return L2SideDrawer(
-      key: widget.drawerKey,
-      enableEdgeSwipe: false,
-      drawer: _CalendarSidePanel(
-        selected: _selected,
-        today: today,
-        notesByDay: sideNotes,
-        dayNotes: selectedNotes,
-        onSelectDay: (d) {
-          _selectDay(d);
-          widget.drawerKey?.currentState?.close();
-        },
-        onOpenNote: (n) {
-          widget.drawerKey?.currentState?.close();
-          Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => NoteEditorPage(noteId: n.id)),
-          );
-        },
-        onArrange: () {
-          widget.drawerKey?.currentState?.close();
-          final at = DateTime(
-            _selected.year,
-            _selected.month,
-            _selected.day,
-            9,
-          );
-          _openNewSchedule(at);
-        },
-      ),
-      child: RefreshIndicator(
-        onRefresh: () async {
-          if (store.isGuest) return;
-          await store.refreshMyCache();
-        },
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-              child: Text(
-                '${ymd(threeDays.first)} – ${ymd(threeDays.last)}',
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
+    return RefreshIndicator(
+      onRefresh: () async {
+        if (store.isGuest) return;
+        await store.refreshMyCache();
+      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Text(
+              '${ymd(threeDays.first)} – ${ymd(threeDays.last)}',
+              style: Theme.of(context).textTheme.titleLarge,
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-              child: Text(
-                '左右滑换三日；点空白叠卡；长按卡片拖到其他时间。',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Text(
+              '左右滑换三日；点空白叠卡；长按卡片拖到其他时间。',
+              style: Theme.of(context).textTheme.bodySmall,
             ),
-            Expanded(
-              child: PageView.builder(
-                controller: _threePage,
-                onPageChanged: (page) {
-                  final mid = _threeAnchorAt(page);
-                  setState(() => _selected = mid);
-                },
-                itemBuilder: (context, page) {
-                  final mid = _threeAnchorAt(page);
-                  final days = _threeDays(mid);
-                  final from = DateTime(
-                    days.first.year,
-                    days.first.month,
-                    days.first.day,
-                  );
-                  final to = DateTime(
-                    days.last.year,
-                    days.last.month,
-                    days.last.day,
-                    23,
-                    59,
-                    59,
-                  );
-                  final pageNotes = _notesWindow(
-                    store.notes,
-                    from: from,
-                    to: to,
-                  );
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: _ThreeDayView(
-                      days: days,
-                      selected: _selected,
-                      today: today,
-                      hourStart: _hourStart,
-                      hourEnd: _hourEnd,
-                      notesByDay: pageNotes,
-                      onSelectDay: (d) => setState(() => _selected = d),
-                      onTapSlot: (at) => _openNewSchedule(at),
-                      onLongPressSlot: (at) => _openNewSchedule(at),
-                      onTapNote: (n) {
+          ),
+          Expanded(
+            child: PageView.builder(
+              controller: _threePage,
+              onPageChanged: (page) {
+                final mid = _threeAnchorAt(page);
+                setState(() => _selected = mid);
+              },
+              itemBuilder: (context, page) {
+                final mid = _threeAnchorAt(page);
+                final days = _threeDays(mid);
+                final from = DateTime(
+                  days.first.year,
+                  days.first.month,
+                  days.first.day,
+                );
+                final to = DateTime(
+                  days.last.year,
+                  days.last.month,
+                  days.last.day,
+                  23,
+                  59,
+                  59,
+                );
+                final pageNotes = _notesWindow(
+                  store.notes,
+                  from: from,
+                  to: to,
+                );
+                return Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: _ThreeDayView(
+                    days: days,
+                    selected: _selected,
+                    today: today,
+                    hourStart: _hourStart,
+                    hourEnd: _hourEnd,
+                    notesByDay: pageNotes,
+                    onSelectDay: (d) => setState(() => _selected = d),
+                    onTapSlot: (at) => _openNewSchedule(at),
+                    onLongPressSlot: (at) => _openNewSchedule(at),
+                      onTapNote: (n, at) {
                         Navigator.of(context).push(
                           MaterialPageRoute(
-                            builder: (_) => NoteEditorPage(noteId: n.id),
+                            builder: (_) => MemoDetailPage(
+                              noteId: n.id,
+                              occurrenceAt: at,
+                            ),
                           ),
                         );
                       },
-                      onMoveNote: (note, from, to) => _moveSchedule(
-                        note: note,
-                        fromOccurrence: from,
-                        toAt: to,
-                      ),
+                    onMoveNote: (note, from, to) => _moveSchedule(
+                      note: note,
+                      fromOccurrence: from,
+                      toAt: to,
                     ),
-                  );
-                },
-              ),
+                  ),
+                );
+              },
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
 }
 
-class _CalendarSidePanel extends StatefulWidget {
-  const _CalendarSidePanel({
-    required this.selected,
-    required this.today,
-    required this.notesByDay,
-    required this.dayNotes,
-    required this.onSelectDay,
-    required this.onOpenNote,
-    required this.onArrange,
-  });
-
-  final DateTime selected;
-  final DateTime today;
-  final Map<DateTime, List<({Note note, DateTime at})>> notesByDay;
-  final List<({Note note, DateTime at})> dayNotes;
-  final ValueChanged<DateTime> onSelectDay;
-  final ValueChanged<Note> onOpenNote;
-  final VoidCallback onArrange;
-
-  @override
-  State<_CalendarSidePanel> createState() => _CalendarSidePanelState();
-}
-
-class _CalendarSidePanelState extends State<_CalendarSidePanel> {
-  late DateTime _month;
-
-  static const _wd = ['一', '二', '三', '四', '五', '六', '日'];
-
-  @override
-  void initState() {
-    super.initState();
-    _month = DateTime(widget.selected.year, widget.selected.month, 1);
-  }
-
-  @override
-  void didUpdateWidget(covariant _CalendarSidePanel oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.selected.year != widget.selected.year ||
-        oldWidget.selected.month != widget.selected.month) {
-      _month = DateTime(widget.selected.year, widget.selected.month, 1);
-    }
-  }
-
-  List<DateTime> get _cells {
-    final first = _month;
-    final pad = (first.weekday + 6) % 7;
-    final start = first.subtract(Duration(days: pad));
-    return List.generate(42, (i) => dateOnly(start.add(Duration(days: i))));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final cells = _cells;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(8, 10, 8, 6),
-          child: Row(
-            children: [
-              IconButton(
-                tooltip: '上一年',
-                onPressed: () => setState(
-                  () => _month = DateTime(_month.year - 1, _month.month, 1),
-                ),
-                icon: const Icon(Icons.keyboard_double_arrow_left, size: 18),
-              ),
-              IconButton(
-                tooltip: '上一月',
-                onPressed: () => setState(
-                  () => _month = DateTime(_month.year, _month.month - 1, 1),
-                ),
-                icon: const Icon(Icons.chevron_left, size: 20),
-              ),
-              Expanded(
-                child: Text(
-                  '${_month.year}年${_month.month}月',
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              IconButton(
-                tooltip: '下一月',
-                onPressed: () => setState(
-                  () => _month = DateTime(_month.year, _month.month + 1, 1),
-                ),
-                icon: const Icon(Icons.chevron_right, size: 20),
-              ),
-              IconButton(
-                tooltip: '下一年',
-                onPressed: () => setState(
-                  () => _month = DateTime(_month.year + 1, _month.month, 1),
-                ),
-                icon: const Icon(Icons.keyboard_double_arrow_right, size: 18),
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          child: Row(
-            children: _wd
-                .map(
-                  (w) => Expanded(
-                    child: Center(
-                      child: Text(
-                        w,
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: Color(0xFF6B6B6B),
-                        ),
-                      ),
-                    ),
-                  ),
-                )
-                .toList(),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
-          child: GridView.count(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            crossAxisCount: 7,
-            children: [
-              for (final d in cells)
-                InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: () => widget.onSelectDay(d),
-                  child: Container(
-                    margin: const EdgeInsets.all(2),
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: dateOnly(d) == dateOnly(widget.selected)
-                          ? const Color(0xFF1A1A1A)
-                          : null,
-                    ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          '${d.day}',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: dateOnly(d) == dateOnly(widget.today)
-                                ? FontWeight.w700
-                                : FontWeight.w400,
-                            color: dateOnly(d) == dateOnly(widget.selected)
-                                ? Colors.white
-                                : (d.month != _month.month
-                                    ? const Color(0xFFC4C4C4)
-                                    : const Color(0xFF1A1A1A)),
-                          ),
-                        ),
-                        if ((widget.notesByDay[d] ?? const []).isNotEmpty)
-                          Container(
-                            width: 3,
-                            height: 3,
-                            margin: const EdgeInsets.only(top: 1),
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: dateOnly(d) == dateOnly(widget.selected)
-                                  ? Colors.white70
-                                  : const Color(0xFF1A1A1A),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-        const Divider(height: 1),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 8, 6),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '${widget.selected.month}月${widget.selected.day}日 · 当天日常',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: Color(0xFF6B6B6B),
-                  ),
-                ),
-              ),
-              TextButton(
-                onPressed: widget.onArrange,
-                child: const Text('＋ 安排'),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: widget.dayNotes.isEmpty
-              ? const Padding(
-                  padding: EdgeInsets.all(14),
-                  child: Text(
-                    '这一天暂无日常',
-                    style: TextStyle(color: Color(0xFF6B6B6B), fontSize: 13),
-                  ),
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
-                  itemCount: widget.dayNotes.length,
-                  itemBuilder: (_, i) {
-                    final e = widget.dayNotes[i];
-                    final hm =
-                        '${e.at.hour.toString().padLeft(2, '0')}:${e.at.minute.toString().padLeft(2, '0')}';
-                    return ListTile(
-                      dense: true,
-                      title: Text(e.note.displayTitle),
-                      subtitle: Text(hm),
-                      onTap: () => widget.onOpenNote(e.note),
-                    );
-                  },
-                ),
-        ),
-      ],
-    );
-  }
-}
 
 class _ThreeDayView extends StatefulWidget {
   const _ThreeDayView({
@@ -513,7 +250,7 @@ class _ThreeDayView extends StatefulWidget {
   final ValueChanged<DateTime> onSelectDay;
   final ValueChanged<DateTime> onTapSlot;
   final ValueChanged<DateTime> onLongPressSlot;
-  final ValueChanged<Note> onTapNote;
+  final void Function(Note note, DateTime at) onTapNote;
   final Future<void> Function(Note note, DateTime from, DateTime to) onMoveNote;
 
   static const _rowH = 48.0;
@@ -693,14 +430,26 @@ class _ThreeDayViewState extends State<_ThreeDayView> {
     try {
       await widget.onMoveNote(note, from, to);
       if (mounted) setState(() => _optimistic.remove(occ));
-    } catch (_) {
-      if (mounted) setState(() => _optimistic.remove(occ));
+    } catch (e) {
+      if (mounted) {
+        setState(() => _optimistic.remove(occ));
+        final msg = e.toString().contains('需要登录')
+            ? '请先登录后再调整时间'
+            : '时间调整失败，已恢复原位置';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(msg)),
+        );
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
+  final notesByDay = _effectiveByDay;
+    final hourStart = widget.hourStart;
+    final hourEnd = widget.hourEnd;
     final hours = hourEnd - hourStart + 1;
+    final rowH = _ThreeDayView._rowH;
     return Container(
       decoration: const BoxDecoration(
         border: Border(
@@ -713,13 +462,13 @@ class _ThreeDayViewState extends State<_ThreeDayView> {
           Row(
             children: [
               const SizedBox(width: 40),
-              for (final d in days)
+              for (final d in widget.days)
                 Expanded(
                   child: InkWell(
-                    onTap: () => onSelectDay(d),
+                    onTap: () => widget.onSelectDay(d),
                     child: Container(
                       padding: const EdgeInsets.symmetric(vertical: 8),
-                      color: dateOnly(d) == dateOnly(selected)
+                      color: dateOnly(d) == dateOnly(widget.selected)
                           ? const Color(0xFFEEEEEE)
                           : null,
                       child: Column(
@@ -732,7 +481,7 @@ class _ThreeDayViewState extends State<_ThreeDayView> {
                           Text(
                             '${d.day}',
                             style: TextStyle(
-                              fontWeight: dateOnly(d) == today
+                              fontWeight: dateOnly(d) == widget.today
                                   ? FontWeight.w700
                                   : FontWeight.w500,
                             ),
@@ -748,7 +497,7 @@ class _ThreeDayViewState extends State<_ThreeDayView> {
           Expanded(
             child: SingleChildScrollView(
               child: SizedBox(
-                height: hours * _rowH,
+                height: hours * rowH,
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -758,7 +507,7 @@ class _ThreeDayViewState extends State<_ThreeDayView> {
                         children: [
                           for (var h = hourStart; h <= hourEnd; h++)
                             SizedBox(
-                              height: _rowH,
+                              height: rowH,
                               child: Align(
                                 alignment: Alignment.topCenter,
                                 child: Text(
@@ -770,18 +519,24 @@ class _ThreeDayViewState extends State<_ThreeDayView> {
                         ],
                       ),
                     ),
-                    for (final d in days)
+                    for (var i = 0; i < widget.days.length; i++)
                       Expanded(
+                        key: _colKeys[i],
                         child: _DayColumn(
-                          day: d,
+                          day: widget.days[i],
                           hourStart: hourStart,
                           hourEnd: hourEnd,
-                          rowH: _rowH,
-                          events: notesByDay[dateOnly(d)] ?? const [],
-                          onTapSlot: onTapSlot,
-                          onLongPressSlot: onLongPressSlot,
-                          onTapNote: onTapNote,
-                          onMoveNote: onMoveNote,
+                          rowH: rowH,
+                          events: notesByDay[dateOnly(widget.days[i])] ??
+                              const [],
+                          preview: _preview,
+                          draggingKey: _draggingKey,
+                          onTapSlot: widget.onTapSlot,
+                          onLongPressSlot: widget.onLongPressSlot,
+                          onTapNote: widget.onTapNote,
+                          onDragStart: _onDragStart,
+                          onDragUpdate: _onDragUpdate,
+                          onDragEnd: _onDragEnd,
                         ),
                       ),
                   ],
@@ -795,19 +550,21 @@ class _ThreeDayViewState extends State<_ThreeDayView> {
   }
 }
 
-typedef _CalDragPayload = ({Note note, DateTime at});
-
-class _DayColumn extends StatefulWidget {
+class _DayColumn extends StatelessWidget {
   const _DayColumn({
     required this.day,
     required this.hourStart,
     required this.hourEnd,
     required this.rowH,
     required this.events,
+    required this.preview,
+    required this.draggingKey,
     required this.onTapSlot,
     required this.onLongPressSlot,
     required this.onTapNote,
-    required this.onMoveNote,
+    required this.onDragStart,
+    required this.onDragUpdate,
+    required this.onDragEnd,
   });
 
   final DateTime day;
@@ -815,108 +572,117 @@ class _DayColumn extends StatefulWidget {
   final int hourEnd;
   final double rowH;
   final List<({Note note, DateTime at})> events;
+  final _CalDragPreview? preview;
+  final String? draggingKey;
   final ValueChanged<DateTime> onTapSlot;
   final ValueChanged<DateTime> onLongPressSlot;
-  final ValueChanged<Note> onTapNote;
-  final void Function(Note note, DateTime from, DateTime to) onMoveNote;
+  final void Function(Note note, DateTime at) onTapNote;
+  final void Function(Note note, DateTime at, int startMin, int endMin)
+      onDragStart;
+  final ValueChanged<Offset> onDragUpdate;
+  final Future<void> Function({required bool cancelled}) onDragEnd;
 
   /// 右侧永久留白，点空白可继续叠卡
   static const double gutter = 14;
 
   @override
-  State<_DayColumn> createState() => _DayColumnState();
-}
-
-class _DayColumnState extends State<_DayColumn> {
-  Offset? _lastDragGlobal;
-
-  void _acceptDrop(_CalDragPayload data) {
-    final box = context.findRenderObject() as RenderBox?;
-    final global = _lastDragGlobal;
-    if (box == null || !box.hasSize || global == null) return;
-    final local = box.globalToLocal(global);
-    final y = local.dy + widget.rowH * 0.35;
-    final to = calendarTimeFromY(
-      day: widget.day,
-      localY: y,
-      rowH: widget.rowH,
-      hourStart: widget.hourStart,
-      hourEnd: widget.hourEnd,
-    );
-    widget.onMoveNote(data.note, data.at, to);
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final day = widget.day;
-    final hourStart = widget.hourStart;
-    final hourEnd = widget.hourEnd;
-    final rowH = widget.rowH;
     final visible = [
-      for (final e in widget.events)
+      for (final e in events)
         if (e.at.hour >= hourStart && e.at.hour <= hourEnd) e,
     ];
     final laid = layoutCalendarEvents<({Note note, DateTime at})>(
       visible,
       startMinuteOf: (e) => e.at.hour * 60 + e.at.minute,
     );
+    final showPreview =
+        preview != null && dateOnly(preview!.day) == dateOnly(day);
+    final previewTop =
+        showPreview ? (preview!.startMin / 60.0 - hourStart) * rowH : 0.0;
+    final previewH = showPreview
+        ? ((preview!.durationMin / 60.0) * rowH - 4).clamp(22.0, rowH * 8)
+        : 0.0;
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final usableW =
-            (constraints.maxWidth - _DayColumn.gutter).clamp(0.0, double.infinity);
-        return DragTarget<_CalDragPayload>(
-          onWillAccept: (_) => true,
-          onMove: (details) {
-            _lastDragGlobal = details.offset;
-          },
-          onAccept: _acceptDrop,
-          builder: (context, candidate, rejected) {
-            return Stack(
-              clipBehavior: Clip.none,
+            (constraints.maxWidth - gutter).clamp(0.0, double.infinity);
+        return Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Column(
               children: [
-                Column(
-                  children: [
-                    for (var h = hourStart; h <= hourEnd; h++)
-                      GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => widget.onTapSlot(
-                          DateTime(day.year, day.month, day.day, h),
-                        ),
-                        onLongPress: () => widget.onLongPressSlot(
-                          DateTime(day.year, day.month, day.day, h),
-                        ),
-                        child: Container(
-                          height: rowH,
-                          decoration: BoxDecoration(
-                            color: candidate.isNotEmpty
-                                ? const Color(0x08000000)
-                                : null,
-                            border: const Border(
-                              top: BorderSide(color: Color(0xFFEEEEEE)),
-                              left: BorderSide(color: Color(0xFFEEEEEE)),
-                            ),
-                          ),
+                for (var h = hourStart; h <= hourEnd; h++)
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => onTapSlot(
+                      DateTime(day.year, day.month, day.day, h),
+                    ),
+                    onLongPress: () => onLongPressSlot(
+                      DateTime(day.year, day.month, day.day, h),
+                    ),
+                    child: Container(
+                      height: rowH,
+                      decoration: const BoxDecoration(
+                        border: Border(
+                          top: BorderSide(color: Color(0xFFEEEEEE)),
+                          left: BorderSide(color: Color(0xFFEEEEEE)),
                         ),
                       ),
-                  ],
-                ),
-                for (final item in laid)
-                  Positioned(
-                    top: (item.startMin / 60.0 - hourStart) * rowH,
-                    left: 2.0 + item.leftFrac * usableW,
-                    width: (item.widthFrac * usableW - 4).clamp(18.0, usableW),
-                    height: ((item.endMin - item.startMin) / 60.0 * rowH - 4)
-                        .clamp(22.0, rowH * 8),
-                    child: _EventChip(
-                      note: item.data.note,
-                      at: item.data.at,
-                      onTap: () => widget.onTapNote(item.data.note),
                     ),
                   ),
               ],
-            );
-          },
+            ),
+            for (final item in laid)
+              Positioned(
+                top: (item.startMin / 60.0 - hourStart) * rowH,
+                left: 2.0 + item.leftFrac * usableW,
+                width: (item.widthFrac * usableW - 4).clamp(18.0, usableW),
+                height: ((item.endMin - item.startMin) / 60.0 * rowH - 4)
+                    .clamp(22.0, rowH * 8),
+                child: _EventChip(
+                  note: item.data.note,
+                  at: item.data.at,
+                  startMin: item.startMin,
+                  endMin: item.endMin,
+                  fading: draggingKey ==
+                      calendarOccKey(item.data.note.id, item.data.at),
+                  onTap: () => onTapNote(item.data.note, item.data.at),
+                  onDragStart: onDragStart,
+                  onDragUpdate: onDragUpdate,
+                  onDragEnd: onDragEnd,
+                ),
+              ),
+            if (showPreview)
+              Positioned(
+                top: previewTop,
+                left: 2,
+                right: gutter,
+                height: previewH,
+                child: IgnorePointer(
+                  child: Material(
+                    color: const Color(0xCC111111),
+                    borderRadius: BorderRadius.circular(4),
+                    elevation: 4,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 2,
+                      ),
+                      child: Text(
+                        preview!.note.displayTitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
         );
       },
     );
@@ -927,59 +693,63 @@ class _EventChip extends StatelessWidget {
   const _EventChip({
     required this.note,
     required this.at,
+    required this.startMin,
+    required this.endMin,
+    required this.fading,
     required this.onTap,
+    required this.onDragStart,
+    required this.onDragUpdate,
+    required this.onDragEnd,
   });
 
   final Note note;
   final DateTime at;
+  final int startMin;
+  final int endMin;
+  final bool fading;
   final VoidCallback onTap;
+  final void Function(Note note, DateTime at, int startMin, int endMin)
+      onDragStart;
+  final ValueChanged<Offset> onDragUpdate;
+  final Future<void> Function({required bool cancelled}) onDragEnd;
 
   @override
   Widget build(BuildContext context) {
-    final chip = Material(
-      color: const Color(0xFF111111),
-      borderRadius: BorderRadius.circular(4),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(4),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-          child: Text(
-            note.displayTitle,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 11,
-            ),
-          ),
-        ),
-      ),
-    );
-
-    return LongPressDraggable<_CalDragPayload>(
-      data: (note: note, at: at),
-      hapticFeedbackOnStart: true,
-      delay: const Duration(milliseconds: 180),
-      feedback: Material(
-        elevation: 6,
-        borderRadius: BorderRadius.circular(4),
+    return Opacity(
+      opacity: fading ? 0.28 : 1,
+      child: Material(
         color: const Color(0xFF111111),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 140, minHeight: 36),
+        borderRadius: BorderRadius.circular(4),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: fading ? null : onTap,
+          onLongPressStart: (_) {
+            Feedback.forLongPress(context);
+            onDragStart(note, at, startMin, endMin);
+          },
+          onLongPressMoveUpdate: (details) {
+            onDragUpdate(details.globalPosition);
+          },
+          onLongPressEnd: (_) {
+            onDragEnd(cancelled: false);
+          },
+          onLongPressCancel: () {
+            onDragEnd(cancelled: true);
+          },
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
             child: Text(
               note.displayTitle,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Colors.white, fontSize: 11),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 11,
+              ),
             ),
           ),
         ),
       ),
-      childWhenDragging: Opacity(opacity: 0.28, child: chip),
-      child: chip,
     );
   }
 }
