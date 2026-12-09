@@ -71,6 +71,28 @@ subprojects {
     project.evaluationDependsOn(':app')
 }
 
+// 本机 android-35 + AGP7.3 aapt2 不兼容。evaluationDependsOn(':app') 会让部分
+// 子工程先 evaluate，不能无脑 afterEvaluate。已评估则立刻钳，否则挂回调。
+subprojects { sub ->
+    def clampCompileSdk = {
+        def androidExt = sub.extensions.findByName("android")
+        if (androidExt == null) return
+        try {
+            androidExt.compileSdkVersion(34)
+        } catch (Throwable ignored) {
+            try {
+                androidExt.compileSdk = 34
+            } catch (Throwable ignored2) {
+            }
+        }
+    }
+    if (sub.state.executed) {
+        clampCompileSdk()
+    } else {
+        sub.afterEvaluate { clampCompileSdk() }
+    }
+}
+
 tasks.register("clean", Delete) {
     delete rootProject.buildDir
 }

@@ -87,9 +87,9 @@ class ReminderService {
       );
 
       try {
-        await _android?.requestPermission();
+        await _android?.requestNotificationsPermission();
       } catch (e) {
-        debugPrint('requestPermission: $e');
+        debugPrint('requestNotificationsPermission: $e');
       }
 
       try {
@@ -157,7 +157,7 @@ class ReminderService {
       return '桌面版没有系统闹钟，请用 Android 手机测试。';
     }
     try {
-      await _android?.requestPermission();
+      await _android?.requestNotificationsPermission();
     } catch (_) {}
     try {
       final status = await Permission.scheduleExactAlarm.request();

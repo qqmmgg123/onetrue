@@ -251,7 +251,7 @@ class _NotesHomePageState extends State<NotesHomePage> {
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 14,
+                              fontSize: 17,
                               fontWeight: FontWeight.w600,
                               height: 1.4,
                               color: Color(0xFF1A1A1A),
@@ -264,7 +264,7 @@ class _NotesHomePageState extends State<NotesHomePage> {
                               maxLines: 5,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 12,
+                                fontSize: 15,
                                 height: 1.5,
                                 color: muted,
                               ),
@@ -292,7 +292,7 @@ class _NotesHomePageState extends State<NotesHomePage> {
                   Expanded(
                     child: Text(
                       formatFriendlyWhen(n.updatedAt),
-                      style: TextStyle(fontSize: 12, color: muted),
+                      style: TextStyle(fontSize: 13, color: muted),
                     ),
                   ),
                   IconButton(

@@ -64,6 +64,8 @@ class Note {
     this.completedAt,
     this.completedOccurrences = const [],
     this.sourceNoteUuids = const [],
+    this.defaultCatalogSnap,
+    required this.createdAt,
     required this.updatedAt,
   });
 
@@ -98,6 +100,9 @@ class Note {
   /// 重复践行「办结这一次」历史。
   final List<PracticeOccurrenceCompletion> completedOccurrences;
   final List<String> sourceNoteUuids;
+  /// 默认践行上次同步的目录字段快照；非默认条为 null。
+  final Map<String, dynamic>? defaultCatalogSnap;
+  final DateTime createdAt;
   final DateTime updatedAt;
 
   bool get isListed => listingStatus == kListingListed;
@@ -136,7 +141,7 @@ class Note {
   /// 已排期践行（出现在日历）。
   bool get isScheduledPractice => isPractice && scheduleAt != null;
 
-  /// 未排期践行（出现在「未排期」Tab）。
+  /// 历史兼容：未排期践行应已迁为念头；若仍出现则视为无效践行。
   bool get isUnscheduledPractice => isPractice && scheduleAt == null;
 }
 

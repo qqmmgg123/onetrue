@@ -9,7 +9,7 @@ import 'calendar_page.dart';
 import 'memo_list_page.dart';
 import 'note_editor_page.dart';
 
-/// 一级「当下」：今日 / 已过期 / 未排期 / 已办结 / 日历（顶栏与觉照一致）。
+/// 一级「当下」：今日 / 已过期 / 已办结 / 日历（践行均须排期；未排期旧数据已归念池）。
 class PresentPage extends StatefulWidget {
   const PresentPage({super.key});
 
@@ -22,7 +22,6 @@ class _PresentPageState extends State<PresentPage>
   static const _tabs = [
     (kPracticeListToday, '今日'),
     (kPracticeListExpired, '已过期'),
-    (kPracticeListUnscheduled, '未排期'),
     (kPracticeListCompleted, '已办结'),
     ('calendar', '日历'),
   ];
@@ -82,16 +81,14 @@ class _PresentPageState extends State<PresentPage>
             ),
         ],
         bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(40),
-          child: Align(
-            alignment: Alignment.center,
-            child: TabBar(
-              controller: _tabsCtrl,
-              isScrollable: true,
-              tabs: [
-                for (final t in _tabs) Tab(height: 36, text: t.$2),
-              ],
-            ),
+          preferredSize: const Size.fromHeight(44),
+          child: TabBar(
+            controller: _tabsCtrl,
+            isScrollable: true,
+            tabAlignment: TabAlignment.center,
+            tabs: [
+              for (final t in _tabs) Tab(height: 40, text: t.$2),
+            ],
           ),
         ),
       ),

@@ -13,11 +13,11 @@ import 'memo_detail_page.dart';
 import 'note_editor_page.dart';
 import 'format.dart';
 
-/// 践行卡片列表（今日 / 已过期 / 未排期 / 已办结）。
+/// 践行卡片列表（今日 / 已过期 / 已办结）。
 class MemoListPage extends StatefulWidget {
   const MemoListPage({
     super.key,
-    this.mode = kPracticeListUnscheduled,
+    this.mode = kPracticeListToday,
   });
 
   final String mode;
@@ -67,7 +67,7 @@ class _MemoListPageState extends State<MemoListPage> {
       case kPracticeListCompleted:
         return '还没有已办结的践行';
       default:
-        return '暂无未排期践行\n点右上角 + 添加';
+        return '暂无践行\n点右上角 + 添加（须排期）';
     }
   }
 
@@ -413,7 +413,7 @@ class _MemoListPageState extends State<MemoListPage> {
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 14,
+                              fontSize: 17,
                               fontWeight: FontWeight.w600,
                               height: 1.4,
                               color: titleColor,
@@ -429,7 +429,7 @@ class _MemoListPageState extends State<MemoListPage> {
                               maxLines: 5,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 12,
+                                fontSize: 15,
                                 height: 1.5,
                                 color: muted,
                                 decoration: done
@@ -484,7 +484,7 @@ class _MemoListPageState extends State<MemoListPage> {
                   Expanded(
                     child: Text(
                       _footTime(item),
-                      style: TextStyle(fontSize: 12, color: muted),
+                      style: TextStyle(fontSize: 13, color: muted),
                     ),
                   ),
                   IconButton(

@@ -31,6 +31,9 @@ create table if not exists public.notes (
   completed_at timestamptz,
   completed_occurrences jsonb not null default '[]'::jsonb,
   source_note_uuids jsonb not null default '[]'::jsonb,
+  -- 默认践行上次同步的目录字段快照（title/body/hour/minute）；非默认条为 null
+  default_catalog_snap jsonb,
+  created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   deleted_at timestamptz,
   owner_id uuid not null references auth.users(id) on delete cascade

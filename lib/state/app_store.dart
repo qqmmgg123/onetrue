@@ -1,5 +1,4 @@
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../auth/auth_models.dart';
 import '../auth/auth_service.dart';
@@ -146,11 +145,39 @@ class AppStore extends ChangeNotifier {
     properties = await _db.listProperties();
     pending = const [];
     notes = await _db.listNotes();
+    await _demoteUnscheduledPractices();
     articleReads = await _db.listArticleReads(scope: _readsScope);
     await _reminders.reschedule(const [], notes: notes);
     loading = false;
     error = null;
     notifyListeners();
+  }
+
+  /// 云端若仍残留「未排期践行」，降为念头进念池（不递归 reload）。
+  Future<void> _demoteUnscheduledPractices() async {
+    final bad = notes.where((n) => n.isUnscheduledPractice).toList();
+    if (bad.isEmpty) return;
+    final refs = <SyncRef>[];
+    for (final n in bad) {
+      await _db.updateNote(
+        id: n.id,
+        kind: kNoteKindThought,
+        clearScheduleAt: true,
+        clearRemindAt: true,
+        recurFreq: '',
+        clearRecurByday: true,
+        clearRecurUntil: true,
+        clearRecurCount: true,
+        remindOffsetMin: 0,
+      );
+      refs.add((table: 'notes', id: n.id));
+    }
+    try {
+      await _publish(refs);
+    } catch (_) {
+      // 离线时先改本地；下次同步再推
+    }
+    notes = await _db.listNotes();
   }
 
   /// 登录用户：拉云端近期阅读覆盖本机用户缓存；游客跳过。
@@ -245,24 +272,14 @@ class AppStore extends ChangeNotifier {
     String? parentUuid,
     int? sortOrder,
     List<String> sourceNoteUuids = const [],
+    Map<String, dynamic>? defaultCatalogSnap,
   }) async {
     final resolved = resolveNoteTitleForSave(
       kind: kind,
       title: title,
       body: body,
     );
-    // 新备忘插到最前（比当前最小 sort_order 再小 1）
     var so = sortOrder ?? 0;
-    if (sortOrder == null && kind == kNoteKindPractice && parentUuid == null) {
-      final memos = notes.where((n) => n.isUnscheduledPractice);
-      if (memos.isNotEmpty) {
-        var minSo = memos.first.sortOrder;
-        for (final m in memos) {
-          if (m.sortOrder < minSo) minSo = m.sortOrder;
-        }
-        so = minSo - 1;
-      }
-    }
     if (sortOrder == null &&
         parentUuid != null &&
         parentUuid.trim().isNotEmpty) {
@@ -295,6 +312,7 @@ class AppStore extends ChangeNotifier {
       parentUuid: parentUuid,
       sortOrder: so,
       sourceNoteUuids: sourceNoteUuids,
+      defaultCatalogSnap: defaultCatalogSnap,
     );
     await _publish([(table: 'notes', id: id)]);
     await reload();
@@ -327,6 +345,8 @@ class AppStore extends ChangeNotifier {
     bool clearParentUuid = false,
     int? sortOrder,
     List<String>? sourceNoteUuids,
+    Map<String, dynamic>? defaultCatalogSnap,
+    bool clearDefaultCatalogSnap = false,
     bool clearCompletedAt = false,
   }) async {
     final existing = await _db.noteById(id);
@@ -365,6 +385,8 @@ class AppStore extends ChangeNotifier {
       clearParentUuid: clearParentUuid,
       sortOrder: sortOrder,
       sourceNoteUuids: sourceNoteUuids,
+      defaultCatalogSnap: defaultCatalogSnap,
+      clearDefaultCatalogSnap: clearDefaultCatalogSnap,
       clearCompletedAt: clearCompletedAt,
     );
     await _publish([(table: 'notes', id: id)]);
@@ -396,33 +418,172 @@ class AppStore extends ChangeNotifier {
 
   bool _seedingDefaults = false;
 
-  /// 每个账号补一次子午卯酉。已有同名践行则跳过该条，其它践行不影响。
+  Note? _findDefaultPracticeNote(List<Note> notes, DefaultPracticeSlot slot) {
+    final key = defaultPracticeSourceKey(slot.id);
+    for (final n in notes) {
+      if (n.sourceNoteUuids.any((s) => s.trim() == key)) return n;
+    }
+    final title = slot.title;
+    if (title.isEmpty) return null;
+    for (final n in notes) {
+      if (n.kind == kNoteKindPractice && n.title.trim() == title) return n;
+    }
+    return null;
+  }
+
+  /// 按稳定 id 幂等补齐默认践行；未手改字段同步目录；目录已下线且未手改则删除。
+  /// 目录快照存在 notes.default_catalog_snap（云端），不再依赖本机 prefs。
   Future<void> ensureDefaultPractices() async {
     if (_seedingDefaults || isGuest) return;
     final uid = user?.id.trim() ?? '';
     if (uid.isEmpty) return;
     _seedingDefaults = true;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final key = 'practice_defaults_ziwu_v2_$uid';
-      if (prefs.getBool(key) == true) return;
-      final existing = await _db.listNotes();
-      final titles = existing.map((n) => n.title.trim()).toSet();
-      for (final slot in kDefaultPracticeSlots) {
-        if (titles.contains(slot.title)) continue;
-        final at = defaultPracticeStart(slot).toUtc();
-        await addNote(
-          kind: kNoteKindPractice,
-          title: slot.title,
-          body: '',
-          scheduleAt: at,
-          remindAt: at,
-          recurFreq: kDefaultPracticeRecurFreq,
-          recurInterval: 1,
-          remindOffsetMin: 0,
-        );
+      var existing = await _db.listNotes();
+      final catalogIds = defaultPracticeCatalogIds();
+
+      // 目录已移除 / 从未打标的旧默认条：
+      // - 有 orphan default:id：无快照，或快照相对未手改 → 删
+      // - 无 default: 标记但标题命中已下线默认标题 → 删（早期种子）
+      for (final note in List<Note>.from(existing)) {
+        if (note.kind != kNoteKindPractice) continue;
+        String? orphanId;
+        for (final s in note.sourceNoteUuids) {
+          final id = defaultPracticeIdFromSourceKey(s);
+          if (id != null && !catalogIds.contains(id)) {
+            orphanId = id;
+            break;
+          }
+        }
+        final title = note.title.trim();
+        final untaggedRetired = orphanId == null &&
+            !noteHasDefaultPracticeSourceTag(note.sourceNoteUuids) &&
+            kRetiredDefaultPracticeTitles.contains(title);
+        if (orphanId == null && !untaggedRetired) continue;
+
+        if (orphanId != null) {
+          final snap = note.defaultCatalogSnap;
+          if (snap != null) {
+            final untouched = isDefaultPracticeUntouched(
+              title: note.title,
+              body: note.body,
+              scheduleAt: note.scheduleAt,
+              snap: snap,
+            );
+            if (!untouched) continue;
+          }
+        }
+
+        await removeNote(note.id);
       }
-      await prefs.setBool(key, true);
+      existing = await _db.listNotes();
+
+      for (final slot in kDefaultPracticeSlots) {
+        final catalog = slot.syncSnapshot();
+        final sourceKey = defaultPracticeSourceKey(slot.id);
+        final note = _findDefaultPracticeNote(existing, slot);
+        if (note == null) {
+          final at = defaultPracticeStart(slot).toUtc();
+          await addNote(
+            kind: kNoteKindPractice,
+            title: slot.title,
+            body: slot.body,
+            format: kNoteFormatPlain,
+            scheduleAt: at,
+            remindAt: at,
+            recurFreq: kDefaultPracticeRecurFreq,
+            recurInterval: 1,
+            remindOffsetMin: 0,
+            sourceNoteUuids: [sourceKey],
+            defaultCatalogSnap: catalog,
+          );
+          existing = await _db.listNotes();
+          continue;
+        }
+
+        final snap = note.defaultCatalogSnap;
+        var sources = List<String>.from(note.sourceNoteUuids);
+        var needSource = !sources.any((s) => s.trim() == sourceKey);
+        if (needSource) {
+          sources = [...sources, sourceKey];
+        }
+
+        String? nextTitle;
+        String? nextBody;
+        DateTime? nextSchedule;
+        final clock = noteClockSnapshot(note.scheduleAt);
+        final curH = clock['hour'];
+        final curM = clock['minute'];
+
+        if (snap == null) {
+          // 首次：仅给「空」字段补目录默认，不覆盖已有手改
+          if (note.title.trim().isEmpty && slot.title.isNotEmpty) {
+            nextTitle = slot.title;
+          }
+          if (note.body.trim().isEmpty && slot.body.trim().isNotEmpty) {
+            nextBody = slot.body;
+          }
+        } else {
+          for (final key in kDefaultPracticeSyncFields) {
+            if (!catalog.containsKey(key)) continue;
+            if (key == 'hour' || key == 'minute') continue;
+            final desired = catalog[key];
+            final current = key == 'title'
+                ? note.title.trim()
+                : (key == 'body' ? note.body : null);
+            if (!snap.containsKey(key)) {
+              if (!sameDefaultPracticeField(current, desired)) {
+                if (key == 'title') nextTitle = '$desired';
+                if (key == 'body') nextBody = '$desired';
+              }
+              continue;
+            }
+            final prev = snap[key];
+            if (sameDefaultPracticeField(current, prev) &&
+                !sameDefaultPracticeField(current, desired)) {
+              if (key == 'title') nextTitle = '$desired';
+              if (key == 'body') nextBody = '$desired';
+            }
+          }
+
+          final wantH = slot.hour;
+          final wantM = slot.minute;
+          final snapH = snap['hour'];
+          final snapM = snap['minute'];
+          final clockUntouched = snapH == null ||
+              snapM == null ||
+              (sameDefaultPracticeField(curH, snapH) &&
+                  sameDefaultPracticeField(curM, snapM));
+          if (clockUntouched &&
+              (!sameDefaultPracticeField(curH, wantH) ||
+                  !sameDefaultPracticeField(curM, wantM))) {
+            final base = note.scheduleAt ?? DateTime.now();
+            nextSchedule = practiceScheduleWithClock(
+              base: base,
+              hour: wantH,
+              minute: wantM,
+            ).toUtc();
+          }
+        }
+
+        final needSnapWrite = !sameDefaultCatalogSnap(snap, catalog);
+        if (needSource ||
+            nextTitle != null ||
+            nextBody != null ||
+            nextSchedule != null ||
+            needSnapWrite) {
+          await saveNote(
+            id: note.id,
+            title: nextTitle,
+            body: nextBody,
+            scheduleAt: nextSchedule,
+            remindAt: nextSchedule,
+            sourceNoteUuids: needSource ? sources : null,
+            defaultCatalogSnap: catalog,
+          );
+          existing = await _db.listNotes();
+        }
+      }
     } finally {
       _seedingDefaults = false;
     }

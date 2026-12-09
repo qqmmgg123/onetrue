@@ -9,6 +9,7 @@ import '../agent/agent_models.dart';
 import '../agent/chat_memory.dart';
 import '../billing/bill_models.dart';
 import '../billing/period_generator.dart' hide dateOnly;
+import '../domain/default_practices.dart';
 import '../domain/models.dart';
 import '../domain/practice_completion.dart';
 import '../ui/format.dart';
@@ -67,7 +68,7 @@ class AppDatabase {
     final path = p.join(dir.path, 'rent_agent.db');
     _db = await openDatabase(
       path,
-      version: 19,
+      version: 22,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
       },
@@ -91,6 +92,9 @@ class AppDatabase {
         await _upgradeToV17(db);
         await _upgradeToV18(db);
         await _upgradeToV19(db);
+        await _upgradeToV20(db);
+        await _upgradeToV21(db);
+        await _upgradeToV22(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _upgradeToV2(db);
@@ -111,6 +115,9 @@ class AppDatabase {
         if (oldVersion < 17) await _upgradeToV17(db);
         if (oldVersion < 18) await _upgradeToV18(db);
         if (oldVersion < 19) await _upgradeToV19(db);
+        if (oldVersion < 20) await _upgradeToV20(db);
+        if (oldVersion < 21) await _upgradeToV21(db);
+        if (oldVersion < 22) await _upgradeToV22(db);
       },
     );
     return _db!;
@@ -553,6 +560,45 @@ class AppDatabase {
     );
   }
 
+  /// 未排期践行归念池：改 kind=thought，清排期字段。
+  Future<void> _upgradeToV20(Database db) async {
+    final now = DateTime.now().toUtc().toIso8601String();
+    await db.rawUpdate(
+      '''
+UPDATE notes SET
+  kind = 'thought',
+  schedule_at = NULL,
+  remind_at = NULL,
+  recur_freq = '',
+  recur_byday = NULL,
+  recur_until = NULL,
+  recur_count = NULL,
+  remind_offset_min = 0,
+  updated_at = ?
+WHERE kind = 'practice' AND schedule_at IS NULL
+''',
+      [now],
+    );
+  }
+
+  /// 默认践行目录快照（云端同步字段，替代本机 SharedPreferences）。
+  Future<void> _upgradeToV21(Database db) async {
+    await _tryExec(db, 'ALTER TABLE notes ADD COLUMN default_catalog_snap TEXT');
+  }
+
+  /// notes.created_at：创建时间；老行用 updated_at 回填。
+  Future<void> _upgradeToV22(Database db) async {
+    await _tryExec(db, 'ALTER TABLE notes ADD COLUMN created_at TEXT');
+    await _tryExec(
+      db,
+      '''
+UPDATE notes
+SET created_at = COALESCE(NULLIF(trim(created_at), ''), updated_at)
+WHERE created_at IS NULL OR trim(created_at) = ''
+''',
+    );
+  }
+
   static const String kArticleReadScopeGuest = 'guest';
 
   Future<void> _tryExec(Database db, String sql) async {
@@ -561,10 +607,14 @@ class AppDatabase {
     } catch (_) {}
   }
 
-  Map<String, Object?> _newSyncCols() => {
-        'uuid': _uuid.v4(),
-        'updated_at': DateTime.now().toUtc().toIso8601String(),
-      };
+  Map<String, Object?> _newSyncCols() {
+    final now = DateTime.now().toUtc().toIso8601String();
+    return {
+      'uuid': _uuid.v4(),
+      'created_at': now,
+      'updated_at': now,
+    };
+  }
 
   Map<String, Object?> _touchSyncCols() => {
         'updated_at': DateTime.now().toUtc().toIso8601String(),
@@ -2223,6 +2273,10 @@ class AppDatabase {
       completedOccurrences:
           parseCompletedOccurrences(r['completed_occurrences']),
       sourceNoteUuids: sources,
+      defaultCatalogSnap: parseDefaultCatalogSnap(r['default_catalog_snap']),
+      createdAt: parseTs(r['created_at']) ??
+          parseTs(r['updated_at']) ??
+          DateTime.now().toUtc(),
       updatedAt: parseTs(r['updated_at']) ?? DateTime.now().toUtc(),
     );
   }
@@ -2285,6 +2339,7 @@ class AppDatabase {
     String? parentUuid,
     int sortOrder = 0,
     List<String> sourceNoteUuids = const [],
+    Map<String, dynamic>? defaultCatalogSnap,
   }) async {
     return (await database).insert('notes', {
       'kind': kind,
@@ -2306,6 +2361,7 @@ class AppDatabase {
       'parent_uuid': parentUuid,
       'sort_order': sortOrder,
       'source_note_uuids': jsonEncode(sourceNoteUuids),
+      'default_catalog_snap': encodeDefaultCatalogSnap(defaultCatalogSnap),
       ..._newSyncCols(),
     });
   }
@@ -2344,6 +2400,8 @@ class AppDatabase {
     bool clearCompletedAt = false,
     List<PracticeOccurrenceCompletion>? completedOccurrences,
     List<String>? sourceNoteUuids,
+    Map<String, dynamic>? defaultCatalogSnap,
+    bool clearDefaultCatalogSnap = false,
   }) async {
     final patch = <String, Object?>{..._touchSyncCols()};
     if (kind != null) patch['kind'] = kind;
@@ -2416,6 +2474,11 @@ class AppDatabase {
     }
     if (sourceNoteUuids != null) {
       patch['source_note_uuids'] = jsonEncode(sourceNoteUuids);
+    }
+    if (clearDefaultCatalogSnap) {
+      patch['default_catalog_snap'] = null;
+    } else if (defaultCatalogSnap != null) {
+      patch['default_catalog_snap'] = encodeDefaultCatalogSnap(defaultCatalogSnap);
     }
     await (await database).update(
       'notes',

@@ -12,6 +12,7 @@ import 'share/wechat_share.dart';
 import 'state/app_store.dart';
 import 'ui/app_shell.dart';
 import 'ui/app_theme.dart';
+import 'ui/privacy_consent_gate.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -72,7 +73,7 @@ class RentAgentApp extends StatelessWidget {
           GlobalCupertinoLocalizations.delegate,
         ],
         theme: buildAppTheme(),
-        home: const AppShell(),
+        home: const PrivacyConsentGate(child: AppShell()),
       ),
     );
   }

@@ -11,6 +11,9 @@
 #
 # 注意：热更新只作用于「shorebird release」打出的那一版 APK。
 # 用普通 flutter build apk 装的包收不到补丁。大版本/原生变更仍用 .\build_apk.ps1 -Publish
+#
+# 默认 --flutter-version=3.24.5（与本机已升级的 Flutter / Shorebird Android 最低版对齐）。
+# 勿用 Shorebird 默认 latest（会拉到 3.5x，依赖与 Gradle 跨度过大）。
 
 param(
     [switch]$Release,
@@ -19,7 +22,8 @@ param(
     [switch]$Install,
     [switch]$Publish,
     [string]$Changelog = "",
-    [switch]$AllowSkip
+    [switch]$AllowSkip,
+    [string]$FlutterVersion = "3.24.5"
 )
 
 $ErrorActionPreference = "Stop"
@@ -51,8 +55,8 @@ $defines = Join-Path $PSScriptRoot "supabase\dart_defines.json"
 $defineArg = "--dart-define-from-file=$defines"
 
 if ($Release) {
-    Write-Host "==> shorebird release android (artifact=apk)" -ForegroundColor Cyan
-    & $shorebird release android --artifact apk -- $defineArg
+    Write-Host "==> shorebird release android (artifact=apk, flutter=$FlutterVersion)" -ForegroundColor Cyan
+    & $shorebird release android --artifact apk --flutter-version=$FlutterVersion -- $defineArg
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     $apk = Join-Path $PSScriptRoot "build\app\outputs\flutter-apk\app-release.apk"
@@ -87,8 +91,8 @@ if ($Release) {
 }
 
 if ($Patch) {
-    Write-Host "==> shorebird patch android" -ForegroundColor Cyan
-    $patchArgs = @("patch", "android")
+    Write-Host "==> shorebird patch android (flutter=$FlutterVersion)" -ForegroundColor Cyan
+    $patchArgs = @("patch", "android", "--flutter-version=$FlutterVersion")
     if ($Staging) { $patchArgs += @("--track", "staging") }
     $patchArgs += @("--", $defineArg)
     & $shorebird @patchArgs

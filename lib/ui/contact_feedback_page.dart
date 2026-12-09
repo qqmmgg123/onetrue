@@ -3,8 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../config/baked_env.dart';
-
-const _supportEmail = 'support@tihu.app';
+import '../legal/legal_content.dart';
 
 class _FeedbackItem {
   _FeedbackItem({
@@ -30,22 +29,46 @@ class _FeedbackItem {
   }
 }
 
-/// 联系与反馈：邮箱 + 提交反馈 / 历史列表（Supabase feedback 表 + RLS）。
+/// 联系与反馈 / 投诉举报（Supabase feedback 表 + RLS）。
 class ContactFeedbackPage extends StatefulWidget {
-  const ContactFeedbackPage({super.key});
+  const ContactFeedbackPage({
+    super.key,
+    this.asReport = false,
+    this.initialTarget = '',
+  });
+
+  /// true：投诉举报模式
+  final bool asReport;
+
+  /// 预填被举报对象说明（如文章标题/链接）
+  final String initialTarget;
 
   @override
   State<ContactFeedbackPage> createState() => _ContactFeedbackPageState();
 }
 
 class _ContactFeedbackPageState extends State<ContactFeedbackPage> {
-  bool _feedbackView = false;
+  bool _composeView = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.asReport) _composeView = true;
+  }
 
   @override
   Widget build(BuildContext context) {
-    if (_feedbackView) {
+    if (_composeView) {
       return _FeedbackComposePage(
-        onBack: () => setState(() => _feedbackView = false),
+        asReport: widget.asReport,
+        initialTarget: widget.initialTarget,
+        onBack: () {
+          if (widget.asReport) {
+            Navigator.of(context).pop();
+          } else {
+            setState(() => _composeView = false);
+          }
+        },
       );
     }
     return Scaffold(
@@ -63,13 +86,13 @@ class _ContactFeedbackPageState extends State<ContactFeedbackPage> {
           ListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('邮箱'),
-            subtitle: const Text(_supportEmail),
+            subtitle: const Text(LegalContent.supportEmail),
             trailing: IconButton(
               tooltip: '复制',
               icon: const Icon(Icons.copy_outlined, size: 20),
               onPressed: () async {
                 await Clipboard.setData(
-                  const ClipboardData(text: _supportEmail),
+                  const ClipboardData(text: LegalContent.supportEmail),
                 );
                 if (!context.mounted) return;
                 ScaffoldMessenger.of(context).showSnackBar(
@@ -84,7 +107,7 @@ class _ContactFeedbackPageState extends State<ContactFeedbackPage> {
             title: const Text('提交反馈'),
             subtitle: const Text('意见与问题'),
             trailing: const Icon(Icons.chevron_right),
-            onTap: () => setState(() => _feedbackView = true),
+            onTap: () => setState(() => _composeView = true),
           ),
         ],
       ),
@@ -93,9 +116,15 @@ class _ContactFeedbackPageState extends State<ContactFeedbackPage> {
 }
 
 class _FeedbackComposePage extends StatefulWidget {
-  const _FeedbackComposePage({required this.onBack});
+  const _FeedbackComposePage({
+    required this.onBack,
+    this.asReport = false,
+    this.initialTarget = '',
+  });
 
   final VoidCallback onBack;
+  final bool asReport;
+  final String initialTarget;
 
   @override
   State<_FeedbackComposePage> createState() => _FeedbackComposePageState();
@@ -104,6 +133,7 @@ class _FeedbackComposePage extends StatefulWidget {
 class _FeedbackComposePageState extends State<_FeedbackComposePage> {
   final _bodyCtrl = TextEditingController();
   final _contactCtrl = TextEditingController();
+  final _targetCtrl = TextEditingController();
   bool _loading = true;
   bool _busy = false;
   String? _error;
@@ -116,6 +146,9 @@ class _FeedbackComposePageState extends State<_FeedbackComposePage> {
   void initState() {
     super.initState();
     _bodyCtrl.addListener(() => setState(() {}));
+    if (widget.initialTarget.trim().isNotEmpty) {
+      _targetCtrl.text = widget.initialTarget.trim();
+    }
     _load();
   }
 
@@ -123,6 +156,7 @@ class _FeedbackComposePageState extends State<_FeedbackComposePage> {
   void dispose() {
     _bodyCtrl.dispose();
     _contactCtrl.dispose();
+    _targetCtrl.dispose();
     super.dispose();
   }
 
@@ -131,7 +165,7 @@ class _FeedbackComposePageState extends State<_FeedbackComposePage> {
       setState(() {
         _loading = false;
         _items = const [];
-        _error = _uid == null ? '请先登录后再提交反馈' : null;
+        _error = _uid == null ? '请先登录后再提交' : null;
       });
       return;
     }
@@ -175,11 +209,15 @@ class _FeedbackComposePageState extends State<_FeedbackComposePage> {
     }
     setState(() => _busy = true);
     try {
+      final target = _targetCtrl.text.trim();
+      final prefix = widget.asReport
+          ? '[投诉举报]${target.isNotEmpty ? ' 对象:$target' : ''}\n'
+          : '';
       final row = await _client
           .from('feedback')
           .insert({
             'user_id': _uid,
-            'body': text,
+            'body': '$prefix$text',
             'contact': _contactCtrl.text.trim(),
           })
           .select('id, body, contact, created_at')
@@ -188,12 +226,18 @@ class _FeedbackComposePageState extends State<_FeedbackComposePage> {
       if (!mounted) return;
       setState(() {
         _bodyCtrl.clear();
+        if (widget.asReport) _targetCtrl.clear();
         _items = [item, ..._items];
         _busy = false;
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已提交反馈')),
+        SnackBar(
+          content: Text(widget.asReport ? '举报已提交，我们会尽快处理' : '已提交反馈'),
+        ),
       );
+      if (widget.asReport && mounted) {
+        Navigator.of(context).pop();
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() => _busy = false);
@@ -213,9 +257,10 @@ class _FeedbackComposePageState extends State<_FeedbackComposePage> {
 
   @override
   Widget build(BuildContext context) {
+    final isReport = widget.asReport;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('我的反馈'),
+        title: Text(isReport ? '投诉举报' : '我的反馈'),
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
           onPressed: widget.onBack,
@@ -225,20 +270,33 @@ class _FeedbackComposePageState extends State<_FeedbackComposePage> {
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
         children: [
           Text(
-            '描述问题或建议，我们会尽快查看。',
+            isReport
+                ? '请描述违法违规、侵权或不适内容。我们会尽快核查处理。'
+                : '描述问题或建议，我们会尽快查看。',
             style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
           ),
           const SizedBox(height: 16),
+          if (isReport) ...[
+            TextField(
+              controller: _targetCtrl,
+              decoration: const InputDecoration(
+                labelText: '举报对象（可选）',
+                hintText: '文章标题、作者或链接说明',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           TextField(
             controller: _bodyCtrl,
             maxLines: 5,
             maxLength: 4000,
-            decoration: const InputDecoration(
-              labelText: '反馈内容',
+            decoration: InputDecoration(
+              labelText: isReport ? '举报说明' : '反馈内容',
               alignLabelWithHint: true,
-              border: OutlineInputBorder(),
+              border: const OutlineInputBorder(),
             ),
           ),
           const SizedBox(height: 12),
@@ -253,48 +311,58 @@ class _FeedbackComposePageState extends State<_FeedbackComposePage> {
           const SizedBox(height: 16),
           FilledButton(
             onPressed: _busy || _bodyCtrl.text.trim().isEmpty ? null : _submit,
-            child: Text(_busy ? '提交中…' : '提交反馈'),
+            child: Text(
+              _busy
+                  ? '提交中…'
+                  : (isReport ? '提交举报' : '提交反馈'),
+            ),
           ),
-          const SizedBox(height: 28),
-          Text('已提交', style: Theme.of(context).textTheme.titleSmall),
-          const SizedBox(height: 8),
-          if (_loading)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 24),
-              child: Center(child: CircularProgressIndicator()),
-            )
-          else if (_error != null)
-            Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error))
-          else if (_items.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 16),
-              child: Text('还没有反馈记录'),
-            )
-          else
-            ..._items.map(
-              (it) => Padding(
-                padding: const EdgeInsets.only(bottom: 14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      [
+          if (!isReport) ...[
+            const SizedBox(height: 28),
+            Text('已提交', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 8),
+            if (_loading)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_error != null)
+              Text(
+                _error!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              )
+            else if (_items.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Text('还没有反馈记录'),
+              )
+            else
+              ..._items.map(
+                (it) => Padding(
+                  padding: const EdgeInsets.only(bottom: 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
                         _fmt(it.createdAt),
-                        if (it.contact.isNotEmpty) it.contact,
-                      ].join(' · '),
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onSurfaceVariant,
-                          ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(it.body),
-                    const Divider(height: 20),
-                  ],
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                            ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(it.body),
+                      if (it.contact.trim().isNotEmpty)
+                        Text(
+                          '联系：${it.contact}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                    ],
+                  ),
                 ),
               ),
-            ),
+          ],
         ],
       ),
     );

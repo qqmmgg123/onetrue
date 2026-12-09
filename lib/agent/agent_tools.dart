@@ -49,9 +49,9 @@ final List<Map<String, dynamic>> toolSchemas = [
       'description':
           '新建一条笔记。kind: thought念头/practice践行/insight感悟。'
           '写感悟时 title+body 都要有实质内容；body 用纯文本（不要 Markdown/代码块/JSON）。'
-          '践行可排期：schedule_at；可设 recur_freq(once|daily|weekly|monthly|yearly)、recur_byday、'
+          '践行必须排期：须传 schedule_at；可设 recur_freq(once|daily|weekly|monthly|yearly)、recur_byday、'
           'recur_until/recur_count（结束，互斥）、remind_offset_min（提前分钟，-1=不提醒）。'
-          '不排期则不传 schedule_at。',
+          '不排期请用 thought（进念池）。若 kind=practice 却未传 schedule_at，将默认排到约 1 小时后。',
       'parameters': {
         'type': 'object',
         'properties': {
@@ -384,10 +384,12 @@ class AgentToolRunner {
     final args = action.args;
     switch (action.tool) {
       case 'create_note':
-        final rawKind = normalizeNoteKind('${args['kind'] ?? kNoteKindThought}') ??
+        var k = normalizeNoteKind('${args['kind'] ?? kNoteKindThought}') ??
             kNoteKindThought;
-        final k = rawKind;
-        final scheduleAt = _parseNoteTs(args['schedule_at']);
+        var scheduleAt = _parseNoteTs(args['schedule_at']);
+        if (k == kNoteKindPractice && scheduleAt == null) {
+          scheduleAt = DateTime.now().add(const Duration(hours: 1));
+        }
         final recur = _parseRecurArgs(args, scheduleAt: scheduleAt, kind: k);
         final remind = recur.remindAt ??
             _parseNoteTs(args['remind_at'], mustBeFuture: true);
@@ -453,11 +455,16 @@ class AgentToolRunner {
       case 'convert_note_kind':
         final note = await _resolveNote(args);
         if (note == null) return '找不到要转换的笔记。';
-        final newKind = '${args['new_kind']}'.trim();
-        if (newKind.isEmpty) return '请指定 new_kind。';
-        final scheduleAt = args.containsKey('schedule_at')
+        final newKindRaw = '${args['new_kind']}'.trim();
+        if (newKindRaw.isEmpty) return '请指定 new_kind。';
+        final newKind =
+            normalizeNoteKind(newKindRaw) ?? newKindRaw;
+        var scheduleAt = args.containsKey('schedule_at')
             ? _parseNoteTs(args['schedule_at'])
             : note.scheduleAt;
+        if (newKind == kNoteKindPractice && scheduleAt == null) {
+          scheduleAt = DateTime.now().add(const Duration(hours: 1));
+        }
         final recur = _parseRecurArgs(
           args,
           scheduleAt: scheduleAt,
@@ -466,7 +473,8 @@ class AgentToolRunner {
         await store.saveNote(
           id: note.id,
           kind: newKind,
-          scheduleAt: args.containsKey('schedule_at') ? scheduleAt : null,
+          scheduleAt: newKind == kNoteKindPractice ? scheduleAt : null,
+          clearScheduleAt: newKind != kNoteKindPractice,
           remindAt: recur.remindAt ??
               (args.containsKey('remind_at')
                   ? _parseNoteTs(args['remind_at'], mustBeFuture: true)

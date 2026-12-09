@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_quill/flutter_quill.dart' hide Text;
+import 'package:flutter_quill/flutter_quill.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
@@ -57,7 +57,8 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
   late QuillController _quill;
 
   String _kind = kNoteKindThought;
-  bool _scheduleEnabled = false;
+  /// 践行一律排期；开关仅作内部态，UI 不再提供「不排期」。
+  bool _scheduleEnabled = true;
   DateTime? _scheduleAt;
   DateTime? _remindAt;
   String _recurFreq = kRecurOnce;
@@ -138,6 +139,16 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     }
   }
 
+  void _ensurePracticeSchedule() {
+    _scheduleEnabled = true;
+    _scheduleAt ??= DateTime.now().add(const Duration(minutes: 5));
+    if (_remindOffsetMin < 0) {
+      _remindAt = null;
+    } else {
+      _remindAt = remindAtFromOffset(_scheduleAt, _remindOffsetMin);
+    }
+  }
+
   void _clearScheduleFields() {
     _scheduleAt = null;
     _remindAt = null;
@@ -165,10 +176,10 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       _kind = kNoteKindPractice;
       _scheduleAt = widget.initialScheduleAt;
       _scheduleEnabled = true;
-      if (_isPractice) {
-        _remindOffsetMin = 0;
-        _remindAt = remindAtFromOffset(_scheduleAt, _remindOffsetMin);
-      }
+      _remindOffsetMin = 0;
+      _remindAt = remindAtFromOffset(_scheduleAt, _remindOffsetMin);
+    } else if (_isPractice) {
+      _ensurePracticeSchedule();
     }
     _parentUuid = widget.initialParentUuid?.trim().isNotEmpty == true
         ? widget.initialParentUuid!.trim()
@@ -261,9 +272,11 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       } else {
         _recurEndMode = 'never';
       }
-      _scheduleEnabled = n.isScheduledPractice;
-      if (_scheduleEnabled) {
-        if (n.remindOffsetMin < 0) {
+      if (_isPractice) {
+        _scheduleEnabled = true;
+        if (_scheduleAt == null) {
+          _ensurePracticeSchedule();
+        } else if (n.remindOffsetMin < 0) {
           _remindOffsetMin = -1;
           _remindAt = null;
         } else {
@@ -278,6 +291,8 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
             _remindAt = remindAtFromOffset(_scheduleAt, _remindOffsetMin);
           }
         }
+      } else {
+        _scheduleEnabled = false;
       }
       _listed = n.isListed;
       _cityCtrl.text = n.city;
@@ -359,7 +374,7 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       _quill.document.insert(i + 1, '\n');
       _quill.updateSelection(
         TextSelection.collapsed(offset: i + 2),
-        ChangeSource.LOCAL,
+        ChangeSource.local,
       );
       _onKeyboardSideEdit();
     } catch (e) {
@@ -631,22 +646,17 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
           if (normalized == kNoteKindInsight) {
             _listed = true;
           }
-          if (normalized == kNoteKindPractice &&
-              args['schedule_enabled'] == true &&
-              _scheduleAt == null) {
-            _scheduleEnabled = true;
-            _scheduleAt = DateTime.now().add(const Duration(minutes: 5));
+          if (normalized == kNoteKindPractice) {
+            _ensurePracticeSchedule();
+          } else {
+            _scheduleEnabled = false;
+            _clearScheduleFields();
           }
         }
       }
-      if (args.containsKey('schedule_enabled')) {
-        final on = args['schedule_enabled'] == true ||
-            args['schedule_enabled'] == 1 ||
-            '${args['schedule_enabled']}' == 'true';
-        _scheduleEnabled = on && _isPractice;
-        if (!_scheduleEnabled) {
-          _clearScheduleFields();
-        }
+      if (args.containsKey('schedule_enabled') && _isPractice) {
+        // 践行强制排期：忽略关闭排期的指令
+        _ensurePracticeSchedule();
       }
       if (args.containsKey('title')) {
         _titleCtrl.text = '${args['title']}';
@@ -797,11 +807,14 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
         );
         return false;
       }
-      if (_scheduleActive && _scheduleAt == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('请设置践行时间')),
-        );
-        return false;
+      if (_isPractice) {
+        _ensurePracticeSchedule();
+        if (_scheduleAt == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('践行必须排期，请设置日程时间')),
+          );
+          return false;
+        }
       }
       if (plain.isEmpty && title.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1164,6 +1177,7 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     final previewQuill = QuillController(
       document: Document.fromJson(_quill.document.toDelta().toJson()),
       selection: const TextSelection.collapsed(offset: 0),
+      readOnly: true,
     );
     final focus = FocusNode();
     if (!mounted) {
@@ -1195,18 +1209,20 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
                     ),
               ),
               const SizedBox(height: 12),
-              QuillEditor(
-                controller: previewQuill,
+              QuillEditor.basic(
                 focusNode: focus,
                 scrollController: ScrollController(),
-                scrollable: false,
-                padding: EdgeInsets.zero,
-                autoFocus: false,
-                readOnly: true,
-                expands: false,
-                showCursor: false,
-                enableInteractiveSelection: true,
-                embedBuilders: kNoteEmbedBuilders,
+                configurations: QuillEditorConfigurations(
+                  controller: previewQuill,
+                  scrollable: false,
+                  padding: EdgeInsets.zero,
+                  autoFocus: false,
+                  expands: false,
+                  showCursor: false,
+                  enableInteractiveSelection: true,
+                  embedBuilders: kNoteEmbedBuilders,
+                  customStyles: noteQuillStyles(reading: true),
+                ),
               ),
             ],
           ),
@@ -1497,128 +1513,149 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
               absorbing: _aiBusy,
               child: Opacity(
                 opacity: _aiBusy ? 0.55 : 1,
-                child:                 ListView(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-              children: [
-                TextField(
-                  controller: _titleCtrl,
-                  readOnly: _aiBusy,
-                  decoration: InputDecoration(
-                    hintText: _titlePlaceholder,
-                    border: const OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                if (_kind == kNoteKindInsight && !_isChapter) ...[
-                  const SizedBox(height: 8),
-                  _coverPicker(cs),
-                  const SizedBox(height: 8),
-                  _chaptersSection(context),
-                ],
-                if (_isPractice) ...[
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('排期到日历'),
-                    subtitle: const Text('开启后可设时间、提醒与重复'),
-                    value: _scheduleEnabled,
-                    onChanged: _aiBusy
-                        ? null
-                        : (on) {
-                            setState(() {
-                              _scheduleEnabled = on;
-                              if (on) {
-                                if (_scheduleAt == null) {
-                                  _scheduleAt =
-                                      DateTime.now().add(const Duration(minutes: 5));
-                                }
-                                _remindOffsetMin = 0;
-                                _remindAt = remindAtFromOffset(
-                                  _scheduleAt,
-                                  _remindOffsetMin,
-                                );
-                              } else {
-                                _clearScheduleFields();
-                              }
-                            });
-                          },
-                  ),
-                  if (_scheduleEnabled) ...[
-                    const SizedBox(height: 4),
-                    ..._scheduleOptions(),
-                  ],
-                ],
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: QuillToolbar.basic(
-                        controller: _quill,
-                        multiRowsDisplay: false,
-                        showFontFamily: false,
-                        showInlineCode: false,
-                        showColorButton: false,
-                        showBackgroundColorButton: false,
-                        showCodeBlock: false,
-                        showQuote: false,
-                        showLink: false,
-                        showSearchButton: false,
-                        showSubscript: false,
-                        showSuperscript: false,
-                        showStrikeThrough: false,
-                        showUnderLineButton: false,
-                        showListNumbers: true,
-                        showListBullets: true,
-                        showListCheck: false,
-                        showIndent: false,
-                        showAlignmentButtons: true,
-                        showDirection: false,
-                        toolbarIconSize: 18,
+                child: CustomScrollView(
+                  slivers: [
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                      sliver: SliverList(
+                        delegate: SliverChildListDelegate([
+                          TextField(
+                            controller: _titleCtrl,
+                            readOnly: _aiBusy,
+                            decoration: InputDecoration(
+                              hintText: _titlePlaceholder,
+                              border: const OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          ),
+                          if (_kind == kNoteKindInsight && !_isChapter) ...[
+                            const SizedBox(height: 8),
+                            _coverPicker(cs),
+                            const SizedBox(height: 8),
+                            _chaptersSection(context),
+                          ],
+                          // 践行一律排期：直接展示时间/重复/提醒（无「不排期」开关）
+                          if (_isPractice) ...[
+                            const SizedBox(height: 8),
+                            ..._scheduleOptions(),
+                          ],
+                          const SizedBox(height: 8),
+                        ]),
                       ),
                     ),
-                    IconButton(
-                      tooltip: '插入图片',
-                      onPressed: _aiBusy ? null : _insertBodyImage,
-                      icon: const Icon(Icons.image_outlined, size: 22),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Stack(
-                  children: [
-                    Container(
-                      constraints: const BoxConstraints(minHeight: 160),
-                      decoration: BoxDecoration(
-                        border: Border.all(color: cs.outline),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      padding: const EdgeInsets.fromLTRB(8, 8, 36, 8),
-                      child: QuillEditor(
-                        controller: _quill,
-                        focusNode: _editorFocus,
-                        scrollController: _editorScroll,
-                        scrollable: true,
-                        padding: EdgeInsets.zero,
-                        autoFocus: false,
-                        readOnly: _aiBusy,
-                        expands: false,
-                        minHeight: 150,
-                        placeholder: _bodyPlaceholder,
-                        embedBuilders: kNoteEmbedBuilders,
-                      ),
-                    ),
-                    if (!_aiBusy)
-                      Positioned(
-                        right: 6,
-                        bottom: 6,
-                        child: NoteMicButton(
-                          key: _micKey,
-                          onText: _insertVoiceText,
+                    SliverPersistentHeader(
+                      pinned: true,
+                      delegate: _EditorToolbarHeader(
+                        height: 52,
+                        child: Material(
+                          color: Theme.of(context).scaffoldBackgroundColor,
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(4, 0, 4, 0),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: QuillToolbar.simple(
+                                    configurations:
+                                        QuillSimpleToolbarConfigurations(
+                                      controller: _quill,
+                                      multiRowsDisplay: false,
+                                      showFontFamily: false,
+                                      showInlineCode: false,
+                                      showColorButton: false,
+                                      showBackgroundColorButton: false,
+                                      showCodeBlock: false,
+                                      showQuote: false,
+                                      showLink: false,
+                                      showSearchButton: false,
+                                      showSubscript: false,
+                                      showSuperscript: false,
+                                      showStrikeThrough: false,
+                                      showUnderLineButton: false,
+                                      showListNumbers: true,
+                                      showListBullets: true,
+                                      showListCheck: false,
+                                      showIndent: false,
+                                      showAlignmentButtons: true,
+                                      showDirection: false,
+                                      showHeaderStyle: true,
+                                      showFontSize: false,
+                                      showBoldButton: true,
+                                      showItalicButton: true,
+                                      showClearFormat: false,
+                                      showUndo: false,
+                                      showRedo: false,
+                                      showClipboardCut: false,
+                                      showClipboardCopy: false,
+                                      showClipboardPaste: false,
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: '插入图片',
+                                  onPressed:
+                                      _aiBusy ? null : _insertBodyImage,
+                                  icon: const Icon(
+                                    Icons.image_outlined,
+                                    size: 22,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
+                    ),
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                      sliver: SliverToBoxAdapter(
+                        child: Stack(
+                          children: [
+                            Container(
+                              constraints:
+                                  const BoxConstraints(minHeight: 220),
+                              decoration: BoxDecoration(
+                                border: Border.all(color: cs.outline),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              padding:
+                                  const EdgeInsets.fromLTRB(8, 8, 36, 8),
+                              child: Builder(
+                                builder: (context) {
+                                  _quill.readOnly = _aiBusy;
+                                  return QuillEditor.basic(
+                                    focusNode: _editorFocus,
+                                    scrollController: _editorScroll,
+                                    configurations:
+                                        QuillEditorConfigurations(
+                                      controller: _quill,
+                                      scrollable: false,
+                                      padding: EdgeInsets.zero,
+                                      autoFocus: false,
+                                      expands: false,
+                                      minHeight: 200,
+                                      placeholder: _bodyPlaceholder,
+                                      embedBuilders: kNoteEmbedBuilders,
+                                      customStyles: noteQuillStyles(),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                            if (!_aiBusy)
+                              Positioned(
+                                right: 6,
+                                bottom: 6,
+                                child: NoteMicButton(
+                                  key: _micKey,
+                                  onText: _insertVoiceText,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ],
                 ),
-              ],
-            ),
               ),
             ),
           ),
@@ -1696,5 +1733,46 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       ),
     ),
     );
+  }
+}
+
+class _EditorToolbarHeader extends SliverPersistentHeaderDelegate {
+  _EditorToolbarHeader({required this.height, required this.child});
+
+  final double height;
+  final Widget child;
+
+  @override
+  double get minExtent => height;
+
+  @override
+  double get maxExtent => height;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) {
+    return SizedBox(
+      height: height,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Theme.of(context).scaffoldBackgroundColor,
+          border: Border(
+            bottom: BorderSide(
+              color: Theme.of(context).dividerColor,
+              width: overlapsContent ? 0.5 : 0,
+            ),
+          ),
+        ),
+        child: child,
+      ),
+    );
+  }
+
+  @override
+  bool shouldRebuild(covariant _EditorToolbarHeader oldDelegate) {
+    return oldDelegate.height != height || oldDelegate.child != child;
   }
 }

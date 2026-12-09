@@ -84,7 +84,7 @@ class ArticleFeedCard extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 13,
                           color: cover.isEmpty
                               ? const Color(0xFF6B6B6B)
                               : Colors.white,
@@ -129,7 +129,7 @@ class ArticleFeedCard extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontWeight: FontWeight.w600,
-                      fontSize: 14,
+                      fontSize: 17,
                       height: 1.35,
                       color: Color(0xFF1A1A1A),
                     ),
@@ -140,8 +140,8 @@ class ArticleFeedCard extends StatelessWidget {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      fontSize: 12,
-                      height: 1.35,
+                      fontSize: 15,
+                      height: 1.4,
                       color: Color(0xFF6B6B6B),
                     ),
                   ),
@@ -160,7 +160,7 @@ class ArticleFeedCard extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            fontSize: 12,
+                            fontSize: 13,
                             color: Color(0xFF6B6B6B),
                           ),
                         ),
@@ -173,7 +173,7 @@ class ArticleFeedCard extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          fontSize: 11,
+                          fontSize: 12,
                           color: Color(0xFF8A8A8A),
                         ),
                       ),

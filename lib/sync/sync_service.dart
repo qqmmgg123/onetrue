@@ -294,6 +294,7 @@ class SyncService {
     if (uuid == null || uuid.isEmpty) return null;
     final updatedAt = row['updated_at'] as String? ??
         DateTime.now().toUtc().toIso8601String();
+    final createdAt = row['created_at'] as String? ?? updatedAt;
 
     Object? sourceUuids = row['source_note_uuids'] ?? '[]';
     if (sourceUuids is String) {
@@ -304,8 +305,23 @@ class SyncService {
       }
     }
 
+    Object? catalogSnap = row['default_catalog_snap'];
+    if (catalogSnap is String) {
+      final s = catalogSnap.trim();
+      if (s.isEmpty || s == 'null') {
+        catalogSnap = null;
+      } else {
+        try {
+          catalogSnap = jsonDecode(s);
+        } catch (_) {
+          catalogSnap = null;
+        }
+      }
+    }
+
     return {
       'id': uuid,
+      'created_at': createdAt,
       'updated_at': updatedAt,
       'deleted_at': row['deleted_at'],
       'owner_id': _settings.ownerId,
@@ -331,6 +347,7 @@ class SyncService {
       'completed_at': row['completed_at'],
       'completed_occurrences': _decodeJsonList(row['completed_occurrences']),
       'source_note_uuids': sourceUuids,
+      'default_catalog_snap': catalogSnap,
     };
   }
 
@@ -441,6 +458,30 @@ class SyncService {
         'completed_occurrences':
             _encodeJsonList(remote['completed_occurrences']),
         'source_note_uuids': sourceStr,
+        'default_catalog_snap': () {
+          final snapRaw = remote['default_catalog_snap'];
+          if (snapRaw == null) return null;
+          if (snapRaw is String) {
+            final s = snapRaw.trim();
+            return s.isEmpty || s == 'null' ? null : s;
+          }
+          try {
+            return jsonEncode(snapRaw);
+          } catch (_) {
+            return null;
+          }
+        }(),
+        'created_at': () {
+          final raw = remote['created_at'];
+          if (raw == null) {
+            final localCreated = local?['created_at'] as String?;
+            if (localCreated != null && localCreated.trim().isNotEmpty) {
+              return localCreated;
+            }
+            return remoteUpdated;
+          }
+          return '${_normalizeRemote(raw)}';
+        }(),
         'updated_at': remoteUpdated,
         'recur_count': remote['recur_count'],
         'remind_offset_min': remote['remind_offset_min'] ?? 0,

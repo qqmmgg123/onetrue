@@ -36,7 +36,7 @@ class AgentOrchestrator {
 1. 只能通过提供的 tools 查询或修改笔记本；不要假装已改数据。
 2. create_note / update_note / list_notes；形态互转 convert_note_kind；多篇整理成文 merge_notes_to_article（默认保留原文）；感悟上架 publish_note / 下架 unpublish_note。
 3. 写感悟/整理感悟时 body 必须是完整纯文本正文（不要只写标题；不要 Markdown 代码块或 JSON）。
-4. 践行可排期：schedule_at + recur_freq/recur_byday/recur_until|recur_count；remind_offset_min 为相对提醒（-1=不提醒）；不排期则不传 schedule_at。
+4. 践行必须排期：须传 schedule_at；可加 recur_freq/recur_byday/recur_until|recur_count；remind_offset_min 为相对提醒（-1=不提醒）。不排期请用 kind=thought（念头进念池）。
 5. 用户只要把正文「贴到对话里/发给我看」时，用自然语言回复正文，不要为此调用写工具。
 6. 写操作提议后等用户确认再执行；回复尽量短。
 ''';

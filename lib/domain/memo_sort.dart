@@ -27,6 +27,7 @@ class PracticeListItem {
 /// 当下列表分栏。
 const kPracticeListToday = 'today';
 const kPracticeListExpired = 'expired';
+/// 历史兼容常量；UI 已移除「未排期」分栏。
 const kPracticeListUnscheduled = 'unscheduled';
 const kPracticeListCompleted = 'completed';
 

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
-/// 默认头像 + 网络头像（带 cacheWidth 减轻内存；URL 含 ?v= 破缓存）。
+import '../../media/qiniu_uploader.dart';
+
+/// 默认头像 + 网络头像（旧域名经 playableUrl 改写；URL 含 ?v= 破缓存）。
 class UserAvatar extends StatelessWidget {
   const UserAvatar({
     super.key,
@@ -15,7 +17,8 @@ class UserAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final u = (url ?? '').trim();
+    final raw = (url ?? '').trim();
+    final u = raw.isEmpty ? '' : QiniuUploader.playableUrl(raw);
     final initials = _initials(nickname);
     if (u.isEmpty) {
       return CircleAvatar(
@@ -26,7 +29,7 @@ class UserAvatar extends StatelessWidget {
           style: TextStyle(
             color: const Color(0xFF666666),
             fontSize: radius * 0.7,
-            fontWeight: FontWeight.w600,
+            fontWeight: FontWeight.w500,
           ),
         ),
       );

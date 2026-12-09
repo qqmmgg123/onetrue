@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_quill/flutter_quill.dart' hide Text;
+import 'package:flutter_quill/flutter_quill.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:provider/provider.dart';
 
@@ -14,6 +14,7 @@ import '../sync/sync_service.dart';
 import 'article_feed_card.dart';
 import 'avatar_preview.dart';
 import 'busy.dart';
+import 'contact_feedback_page.dart';
 import 'format.dart';
 import 'note_editor_page.dart';
 import 'note_quill.dart';
@@ -97,6 +98,7 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
     _quill = QuillController(
       document: documentFromBody(_article.body, format: _article.format),
       selection: const TextSelection.collapsed(offset: 0),
+      readOnly: true,
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -263,6 +265,7 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
       _quill = QuillController(
         document: documentFromBody(target.body, format: target.format),
         selection: const TextSelection.collapsed(offset: 0),
+        readOnly: true,
       );
       oldQuill.dispose();
       setState(() {
@@ -376,6 +379,44 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
         ),
       ),
     );
+    // 返回详情页：刷新本机正文，停留在当前阅读入口（不跳回列表）
+    if (!mounted) return;
+    final store = context.read<AppStore>();
+    Note? updated;
+    for (final n in store.notes) {
+      if (n.id == note.id) {
+        updated = n;
+        break;
+      }
+    }
+    if (updated == null) return;
+    final doc = documentFromBody(updated.body, format: updated.format);
+    final old = _quill;
+    _quill = QuillController(
+      document: doc,
+      selection: const TextSelection.collapsed(offset: 0),
+      readOnly: true,
+    );
+    old.dispose();
+    setState(() {
+      _article = MarketplaceArticle(
+        noteUuid: _article.noteUuid,
+        title: updated!.title,
+        body: updated.body,
+        format: updated.format,
+        city: updated.city,
+        coverUrl: updated.coverUrl,
+        listedAt: updated.listedAt ?? _article.listedAt,
+        ownerId: _article.ownerId,
+        parentUuid: updated.parentUuid,
+        sortOrder: updated.sortOrder,
+        viewCount: _article.viewCount,
+        recommendCount: _article.recommendCount,
+        commentCount: _article.commentCount,
+        deleted: _article.deleted,
+        delisted: _article.delisted,
+      );
+    });
   }
 
   Future<void> _deleteLocal(Note note) async {
@@ -570,14 +611,14 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
                     c.authorNickname.isEmpty ? '用户' : c.authorNickname,
                     style: const TextStyle(
                       fontWeight: FontWeight.w600,
-                      fontSize: 13,
+                      fontSize: 15,
                     ),
                   ),
                 ),
               ),
               Text(
                 formatFriendlyWhen(c.createdAt),
-                style: const TextStyle(fontSize: 11, color: Color(0xFF999999)),
+                style: const TextStyle(fontSize: 13, color: Color(0xFF999999)),
               ),
             ],
           ),
@@ -585,11 +626,11 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
             const SizedBox(height: 4),
             Text(
               '回复 @${c.replyToNickname}',
-              style: const TextStyle(fontSize: 12, color: Color(0xFF888888)),
+              style: const TextStyle(fontSize: 13, color: Color(0xFF888888)),
             ),
           ],
           const SizedBox(height: 6),
-          Text(c.body, style: const TextStyle(fontSize: 14, height: 1.4)),
+          Text(c.body, style: const TextStyle(fontSize: 16, height: 1.45)),
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton(
@@ -600,7 +641,7 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
                 foregroundColor: const Color(0xFF666666),
               ),
               onPressed: () => setState(() => _replyingTo = c),
-              child: const Text('回复', style: TextStyle(fontSize: 12)),
+              child: const Text('回复', style: TextStyle(fontSize: 14)),
             ),
           ),
         ],
@@ -666,7 +707,24 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
                 style: TextStyle(color: Colors.red.shade700),
               ),
             ),
-          ],
+          ] else if (!_isSelf)
+            TextButton(
+              onPressed: () {
+                final title = _article.displayTitle.trim();
+                final target = title.isEmpty
+                    ? '感悟 ${_article.noteUuid}'
+                    : '感悟「$title」';
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => ContactFeedbackPage(
+                      asReport: true,
+                      initialTarget: target,
+                    ),
+                  ),
+                );
+              },
+              child: const Text('举报'),
+            ),
         ],
       ),
       body: Column(
@@ -749,7 +807,7 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
                               nick,
                               style: const TextStyle(
                                 fontWeight: FontWeight.w600,
-                                fontSize: 15,
+                                fontSize: 17,
                               ),
                             ),
                           ),
@@ -774,24 +832,26 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
                       _article.body,
                     ),
                     style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                          fontSize: 16,
-                          height: 1.2,
+                          fontSize: 17,
+                          height: 1.75,
                           color: const Color(0xFF222222),
                         ),
                   )
                 else
-                  QuillEditor(
-                    controller: _quill,
+                  QuillEditor.basic(
                     focusNode: _focus,
                     scrollController: ScrollController(),
-                    scrollable: false,
-                    padding: EdgeInsets.zero,
-                    autoFocus: false,
-                    readOnly: true,
-                    expands: false,
-                    showCursor: false,
-                    enableInteractiveSelection: true,
-                    embedBuilders: kNoteEmbedBuilders,
+                    configurations: QuillEditorConfigurations(
+                      controller: _quill,
+                      scrollable: false,
+                      padding: EdgeInsets.zero,
+                      autoFocus: false,
+                      expands: false,
+                      showCursor: false,
+                      enableInteractiveSelection: true,
+                      embedBuilders: kNoteEmbedBuilders,
+                      customStyles: noteQuillStyles(reading: true),
+                    ),
                   ),
                 if (_chapters.isNotEmpty) ...[
                   const SizedBox(height: 16),

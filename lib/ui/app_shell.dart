@@ -5,8 +5,10 @@ import '../agent/agent_settings.dart';
 import '../domain/models.dart';
 import '../state/app_store.dart';
 import '../update/app_update_banner.dart';
+import 'about_page.dart';
 import 'auth_page.dart';
 import 'contact_feedback_page.dart';
+import 'legal_doc_page.dart';
 import 'mine_settings_page.dart';
 import 'note_editor_page.dart';
 import 'notes_home_page.dart';
@@ -93,41 +95,72 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   Future<void> _onOtherAction() async {
     final choice = await showModalBottomSheet<String>(
       context: context,
+      isScrollControlled: true,
       builder: (ctx) {
         return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(height: 8),
-              Text('其他', style: Theme.of(ctx).textTheme.titleMedium),
-              const Divider(height: 16),
-              ListTile(
-                leading: const Icon(Icons.settings_outlined),
-                title: const Text('账号设置'),
-                onTap: () => Navigator.pop(ctx, 'settings'),
-              ),
-              const Divider(height: 1),
-              ListTile(
-                leading: const Icon(Icons.support_agent_outlined),
-                title: const Text('联系与反馈'),
-                onTap: () => Navigator.pop(ctx, 'support'),
-              ),
-              const SizedBox(height: 8),
-            ],
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(height: 8),
+                Text('其他', style: Theme.of(ctx).textTheme.titleMedium),
+                const Divider(height: 16),
+                ListTile(
+                  leading: const Icon(Icons.settings_outlined),
+                  title: const Text('账号设置'),
+                  onTap: () => Navigator.pop(ctx, 'settings'),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.support_agent_outlined),
+                  title: const Text('联系与反馈'),
+                  onTap: () => Navigator.pop(ctx, 'support'),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.flag_outlined),
+                  title: const Text('投诉举报'),
+                  onTap: () => Navigator.pop(ctx, 'report'),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.info_outline),
+                  title: const Text('关于我们'),
+                  onTap: () => Navigator.pop(ctx, 'about'),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.privacy_tip_outlined),
+                  title: const Text('隐私政策'),
+                  onTap: () => Navigator.pop(ctx, 'privacy'),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.description_outlined),
+                  title: const Text('用户协议'),
+                  onTap: () => Navigator.pop(ctx, 'terms'),
+                ),
+                const SizedBox(height: 8),
+              ],
+            ),
           ),
         );
       },
     );
     if (!mounted || choice == null) return;
-    if (choice == 'settings') {
-      await Navigator.of(context).push(
-        MaterialPageRoute(builder: (_) => const MineSettingsPage()),
-      );
-    } else if (choice == 'support') {
-      await Navigator.of(context).push(
-        MaterialPageRoute(builder: (_) => const ContactFeedbackPage()),
-      );
-    }
+    final Widget? page = switch (choice) {
+      'settings' => const MineSettingsPage(),
+      'support' => const ContactFeedbackPage(),
+      'report' => const ContactFeedbackPage(asReport: true),
+      'about' => const AboutPage(),
+      'privacy' => const LegalDocPage(kind: LegalDocKind.privacy),
+      'terms' => const LegalDocPage(kind: LegalDocKind.terms),
+      _ => null,
+    };
+    if (page == null) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => page),
+    );
   }
 
   Future<void> _onCreateAction() async {

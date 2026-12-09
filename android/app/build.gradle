@@ -27,7 +27,8 @@ apply from: "$flutterRoot/packages/flutter_tools/gradle/flutter.gradle"
 
 android {
     namespace "com.local.rent.rent_agent"
-    // video_compress / media3 需要 34+
+    // 先用 34：本机 android-35 + AGP7.3 aapt2 会 LoadedArsc 失败。
+    // 子工程 compileSdk 在 android/build.gradle 里同样钳到 34。
     compileSdkVersion 34
     ndkVersion flutter.ndkVersion
 

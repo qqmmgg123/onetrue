@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../legal/legal_content.dart';
 import '../state/app_store.dart';
 import '../update/app_update_banner.dart';
 import '../update/shorebird_update.dart';
+import 'about_page.dart';
 import 'auth_page.dart';
 import 'busy.dart';
+import 'contact_feedback_page.dart';
+import 'legal_doc_page.dart';
 import 'sync_dialog.dart';
 
 /// 「其他 → 设置」：账号与本机偏好（原求索「我的 → 设置」）。
@@ -127,6 +131,79 @@ class _MineSettingsPageState extends State<MineSettingsPage> {
                 );
               },
             ),
+          const Divider(height: 1),
+          ListTile(
+            title: const Text(LegalContent.privacyTitle),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      const LegalDocPage(kind: LegalDocKind.privacy),
+                ),
+              );
+            },
+          ),
+          const Divider(height: 1),
+          ListTile(
+            title: const Text(LegalContent.termsTitle),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      const LegalDocPage(kind: LegalDocKind.terms),
+                ),
+              );
+            },
+          ),
+          const Divider(height: 1),
+          ListTile(
+            title: const Text('关于我们'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const AboutPage()),
+              );
+            },
+          ),
+          if (store.isLandlord) ...[
+            const Divider(height: 1),
+            ListTile(
+              title: const Text('申请注销账号'),
+              subtitle: const Text('通过反馈或邮件申请，人工处理'),
+              onTap: () async {
+                final go = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('注销账号'),
+                    content: Text(
+                      '注销后将无法登录并可能删除云端个人数据（法律另有规定除外）。'
+                      '请通过「联系反馈」提交注销申请，或发送邮件至 '
+                      '${LegalContent.supportEmail}。',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('取消'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('去反馈'),
+                      ),
+                    ],
+                  ),
+                );
+                if (go == true && context.mounted) {
+                  await Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const ContactFeedbackPage(),
+                    ),
+                  );
+                }
+              },
+            ),
+          ],
         ],
       ),
     );

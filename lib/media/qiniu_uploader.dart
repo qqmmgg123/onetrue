@@ -66,11 +66,28 @@ class QiniuUploader {
     return s;
   }
 
-  /// 播放/缓存前把错误的 https 测试域名改成 http。
+  /// 播放/缓存前：旧自定义域名迁到 storage.tihu.life；测试域 https 改 http。
   static String playableUrl(String url) {
     final uri = Uri.tryParse(url.trim());
     if (uri == null || uri.host.isEmpty) return url;
     final host = uri.host.toLowerCase();
+    // 历史链接仍写 storage.otrue.top：按同 path 转到新域名
+    if (host == 'storage.otrue.top') {
+      final baked = BakedEnv.qiniuPublicBase.trim();
+      final base = baked.isNotEmpty
+          ? normalizePublicBase(baked)
+          : 'https://storage.tihu.life';
+      final baseUri = Uri.tryParse(base);
+      if (baseUri != null && baseUri.host.isNotEmpty) {
+        return uri
+            .replace(
+              scheme: baseUri.scheme.isEmpty ? 'https' : baseUri.scheme,
+              host: baseUri.host,
+              port: baseUri.hasPort ? baseUri.port : null,
+            )
+            .toString();
+      }
+    }
     final isQiniuTest = host.endsWith('.clouddn.com') ||
         host.endsWith('.qiniudn.com') ||
         host.endsWith('.qnssl.com');

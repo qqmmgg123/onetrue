@@ -1204,6 +1204,16 @@ class _ChatPageState extends State<ChatPage> {
       appBar: AppBar(title: const Text('找 AI'), actions: _appBarActions()),
       body: Column(
         children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(12, 8, 12, 0),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                'AI 生成内容仅供参考，请人工审核后再使用或发布。',
+                style: TextStyle(fontSize: 11, color: Color(0xFF888888)),
+              ),
+            ),
+          ),
           Expanded(
             child: ListView.builder(
               controller: _scroll,

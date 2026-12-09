@@ -1099,6 +1099,13 @@ class _NoteAiPanelState extends State<NoteAiPanel> {
             ),
           ),
           const Divider(height: 1, color: Color(0xFFD0D0D0)),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 6, 16, 0),
+            child: Text(
+              'AI 生成内容仅供参考，请人工审核后再发布。',
+              style: TextStyle(fontSize: 11, color: Color(0xFF888888)),
+            ),
+          ),
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator())

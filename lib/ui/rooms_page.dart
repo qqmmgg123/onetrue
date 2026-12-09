@@ -105,17 +105,15 @@ class _RoomsPageState extends State<RoomsPage>
             ),
         ],
         bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(40),
-          child: Align(
-            alignment: Alignment.center,
-            child: TabBar(
-              controller: _tabs,
-              isScrollable: true,
-              tabs: [
-                for (final label in _labels)
-                  Tab(height: 36, text: label),
-              ],
-            ),
+          preferredSize: const Size.fromHeight(44),
+          child: TabBar(
+            controller: _tabs,
+            isScrollable: true,
+            tabAlignment: TabAlignment.center,
+            tabs: [
+              for (final label in _labels)
+                Tab(height: 40, text: label),
+            ],
           ),
         ),
       ),
