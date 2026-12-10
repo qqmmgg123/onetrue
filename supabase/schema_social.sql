@@ -10,6 +10,7 @@ create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   nickname text not null default '',
   avatar_url text not null default '',
+  avatar_thumb_url text not null default '',
   updated_at timestamptz not null default now()
 );
 

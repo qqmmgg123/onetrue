@@ -315,7 +315,10 @@ class AuthService {
   }
 
   Future<void> updateAvatarUrl(String url) async {
-    final p = await SocialApi.instance.upsertMyProfile(avatarUrl: url);
+    final p = await SocialApi.instance.upsertMyProfile(
+      avatarUrl: url,
+      avatarThumbUrl: '',
+    );
     final cur = currentUser;
     if (cur != null) {
       currentUser = cur.copyWith(

@@ -230,7 +230,8 @@ class _MyArticlesBody extends StatelessWidget {
     final uid = AuthService.instance.currentUser?.id ?? '';
     if (uid.isEmpty) return;
     try {
-      final url = await pickCropUploadAvatar(context: context, userId: uid);
+      final url =
+          await pickCropUploadAvatar(context: context, userId: uid);
       if (url == null || !context.mounted) return;
       await runBusy(
         context,
@@ -292,6 +293,7 @@ class _MyArticlesBody extends StatelessWidget {
             format: n.format,
             city: n.city,
             coverUrl: n.coverUrl,
+            coverThumbUrl: n.coverThumbUrl,
             listedAt: n.listedAt,
             ownerId: uid,
             recommendCount: 0,

@@ -9,7 +9,7 @@ import 'calendar_page.dart';
 import 'memo_list_page.dart';
 import 'note_editor_page.dart';
 
-/// 一级「当下」：今日 / 已过期 / 已办结 / 日历（践行均须排期；未排期旧数据已归念池）。
+/// 一级「当下」：今日 / 未开始 / 已过期 / 已办结 / 日历（践行均须排期；未排期旧数据已归念池）。
 class PresentPage extends StatefulWidget {
   const PresentPage({super.key});
 
@@ -21,6 +21,7 @@ class _PresentPageState extends State<PresentPage>
     with SingleTickerProviderStateMixin {
   static const _tabs = [
     (kPracticeListToday, '今日'),
+    (kPracticeListNotStarted, '未开始'),
     (kPracticeListExpired, '已过期'),
     (kPracticeListCompleted, '已办结'),
     ('calendar', '日历'),

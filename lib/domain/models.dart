@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'note_title.dart';
 import 'practice_completion.dart';
+import 'recur_exceptions.dart';
 
 class Property {
   const Property({
@@ -47,6 +48,8 @@ class Note {
     required this.body,
     this.format = kNoteFormatPlain,
     this.scheduleAt,
+    this.scheduleEndAt,
+    this.allDay = false,
     this.remindAt,
     this.recurFreq = '',
     this.recurInterval = 1,
@@ -54,10 +57,12 @@ class Note {
     this.recurUntil,
     this.recurCount,
     this.remindOffsetMin = 0,
+    this.recurExceptions = RecurExceptions.empty,
     this.listingStatus = kListingDraft,
     this.listedAt,
     this.city = '',
     this.coverUrl = '',
+    this.coverThumbUrl = '',
     this.parentUuid,
     this.sortOrder = 0,
     this.pinnedAt,
@@ -76,6 +81,10 @@ class Note {
   final String body;
   final String format;
   final DateTime? scheduleAt;
+  /// 结束时间；空则展示用默认时长。
+  final DateTime? scheduleEndAt;
+  /// 全天：不落到具体钟点。
+  final bool allDay;
   final DateTime? remindAt;
   /// once/daily/weekly/monthly/yearly；空视为 once。
   final String recurFreq;
@@ -86,11 +95,15 @@ class Note {
   final int? recurCount;
   /// 日程：相对开始时间的提前分钟（≥0）。
   final int remindOffsetMin;
+  /// 重复例外：跳过 + 单次覆盖。
+  final RecurExceptions recurExceptions;
   final String listingStatus;
   final DateTime? listedAt;
   final String city;
-  /// 文章封面公开 URL；空则阅读卡片用占位。
+  /// 文章封面公开 URL（压缩原图，阅读页用）；空则阅读卡片用占位。
   final String coverUrl;
+  /// 列表用封面缩略图；空则回落 [coverUrl]。
+  final String coverThumbUrl;
   final String? parentUuid;
   final int sortOrder;
   /// 备忘置顶时间；非空表示已置顶。
@@ -104,6 +117,17 @@ class Note {
   final Map<String, dynamic>? defaultCatalogSnap;
   final DateTime createdAt;
   final DateTime updatedAt;
+
+  Duration get scheduleSpanDuration => noteScheduleDuration(
+        scheduleAt: scheduleAt,
+        scheduleEndAt: scheduleEndAt,
+        allDay: allDay,
+      );
+
+  DateTime? endAtForStart(DateTime start) {
+    final s = start.isUtc ? start.toLocal() : start;
+    return s.add(scheduleSpanDuration);
+  }
 
   bool get isListed => listingStatus == kListingListed;
   bool get hasTitle => title.trim().isNotEmpty;
@@ -174,6 +198,7 @@ class MarketplaceArticle {
     required this.format,
     this.city = '',
     this.coverUrl = '',
+    this.coverThumbUrl = '',
     this.listedAt,
     this.ownerId = '',
     this.parentUuid,
@@ -191,6 +216,7 @@ class MarketplaceArticle {
   final String format;
   final String city;
   final String coverUrl;
+  final String coverThumbUrl;
   final DateTime? listedAt;
   final String ownerId;
   final String? parentUuid;
@@ -209,6 +235,13 @@ class MarketplaceArticle {
 
   String get displayTitle =>
       title.trim().isNotEmpty ? title.trim() : '无标题文章';
+
+  /// 列表封面原图地址（展示时再拼七牛 imageView；旧数据若有 coverThumbUrl 仍可用）。
+  String get listCoverUrl {
+    final t = coverThumbUrl.trim();
+    if (t.isNotEmpty) return t;
+    return coverUrl.trim();
+  }
 
   /// HN 式热度：互动 / (年龄小时 + 2)^1.5。
   double get hotScore {

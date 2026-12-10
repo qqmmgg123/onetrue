@@ -10,6 +10,7 @@ import '../domain/models.dart';
 import '../domain/note_recur.dart';
 import '../domain/note_title.dart';
 import '../domain/practice_completion.dart';
+import '../domain/recur_exceptions.dart';
 import '../reminders/reminder_service.dart';
 import '../social/social_api.dart';
 import '../sync/sync_service.dart';
@@ -204,18 +205,15 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
     try {
       final sync = SyncService(db: _db);
-      List<MarketplaceArticle> articles = [];
-      try {
-        articles = await sync.fetchListedArticles();
-      } catch (_) {
-        articles = [];
-      }
+      final articles = await sync.fetchListedArticles(
+        city: marketplaceCityReady ? marketplaceCity : null,
+      );
       marketplace = [];
       marketplaceArticles = articles;
+      marketplaceError = null;
     } catch (e) {
       marketplaceError = e.toString();
-      marketplace = [];
-      marketplaceArticles = [];
+      // 保留旧列表，避免拉失败时把已有封面卡片清空
     } finally {
       marketplaceLoading = false;
       notifyListeners();
@@ -260,6 +258,8 @@ class AppStore extends ChangeNotifier {
     required String body,
     String format = kNoteFormatPlain,
     DateTime? scheduleAt,
+    DateTime? scheduleEndAt,
+    bool allDay = false,
     DateTime? remindAt,
     String recurFreq = '',
     int recurInterval = 1,
@@ -267,8 +267,10 @@ class AppStore extends ChangeNotifier {
     DateTime? recurUntil,
     int? recurCount,
     int remindOffsetMin = 0,
+    RecurExceptions recurExceptions = RecurExceptions.empty,
     String city = '',
     String coverUrl = '',
+    String coverThumbUrl = '',
     String? parentUuid,
     int? sortOrder,
     List<String> sourceNoteUuids = const [],
@@ -300,6 +302,8 @@ class AppStore extends ChangeNotifier {
       body: body,
       format: format,
       scheduleAt: scheduleAt,
+      scheduleEndAt: scheduleEndAt,
+      allDay: allDay,
       remindAt: remindAt,
       recurFreq: recurFreq,
       recurInterval: recurInterval,
@@ -307,8 +311,10 @@ class AppStore extends ChangeNotifier {
       recurUntil: recurUntil,
       recurCount: recurCount,
       remindOffsetMin: remindOffsetMin,
+      recurExceptions: recurExceptions,
       city: city,
       coverUrl: coverUrl,
+      coverThumbUrl: coverThumbUrl,
       parentUuid: parentUuid,
       sortOrder: so,
       sourceNoteUuids: sourceNoteUuids,
@@ -327,6 +333,9 @@ class AppStore extends ChangeNotifier {
     String? format,
     DateTime? scheduleAt,
     bool clearScheduleAt = false,
+    DateTime? scheduleEndAt,
+    bool clearScheduleEndAt = false,
+    bool? allDay,
     DateTime? remindAt,
     bool clearRemindAt = false,
     String? recurFreq,
@@ -338,9 +347,12 @@ class AppStore extends ChangeNotifier {
     int? recurCount,
     bool clearRecurCount = false,
     int? remindOffsetMin,
+    RecurExceptions? recurExceptions,
     String? city,
     String? coverUrl,
     bool clearCoverUrl = false,
+    String? coverThumbUrl,
+    bool clearCoverThumbUrl = false,
     String? parentUuid,
     bool clearParentUuid = false,
     int? sortOrder,
@@ -367,6 +379,9 @@ class AppStore extends ChangeNotifier {
       format: format,
       scheduleAt: scheduleAt,
       clearScheduleAt: clearScheduleAt,
+      scheduleEndAt: scheduleEndAt,
+      clearScheduleEndAt: clearScheduleEndAt,
+      allDay: allDay,
       remindAt: remindAt,
       clearRemindAt: clearRemindAt,
       recurFreq: recurFreq,
@@ -378,9 +393,12 @@ class AppStore extends ChangeNotifier {
       recurCount: recurCount,
       clearRecurCount: clearRecurCount,
       remindOffsetMin: remindOffsetMin,
+      recurExceptions: recurExceptions,
       city: city,
       coverUrl: coverUrl,
       clearCoverUrl: clearCoverUrl,
+      coverThumbUrl: coverThumbUrl,
+      clearCoverThumbUrl: clearCoverThumbUrl,
       parentUuid: parentUuid,
       clearParentUuid: clearParentUuid,
       sortOrder: sortOrder,
@@ -391,6 +409,190 @@ class AppStore extends ChangeNotifier {
     );
     await _publish([(table: 'notes', id: id)]);
     await reload();
+  }
+
+  /// 删除重复践行的某一作用域。
+  Future<void> deletePracticeOccurrence({
+    required int id,
+    required DateTime occurrenceAt,
+    required PracticeEditScope scope,
+  }) async {
+    final note = await _db.noteById(id);
+    if (note == null) return;
+    final at = occurrenceAt.isUtc ? occurrenceAt.toLocal() : occurrenceAt;
+
+    if (scope == PracticeEditScope.all || !isRecurringFreq(note.recurFreq)) {
+      await removeNote(id);
+      return;
+    }
+
+    if (scope == PracticeEditScope.thisOnly) {
+      final next = note.recurExceptions.withExdate(at);
+      await saveNote(id: id, recurExceptions: next);
+      return;
+    }
+
+    // 此及后续：截断原系列到此次之前
+    final untilDay = DateTime(at.year, at.month, at.day)
+        .subtract(const Duration(days: 1));
+    final untilEnd = DateTime(
+      untilDay.year,
+      untilDay.month,
+      untilDay.day,
+      23,
+      59,
+      59,
+      999,
+    );
+    final start = note.scheduleAt;
+    if (start != null) {
+      final startLocal = start.isUtc ? start.toLocal() : start;
+      if (!startLocal.isBefore(at)) {
+        // 从系列起点开始删后续 ≈ 整条
+        await removeNote(id);
+        return;
+      }
+    }
+    await saveNote(
+      id: id,
+      recurUntil: untilEnd,
+      clearRecurCount: true,
+      recurExceptions: note.recurExceptions.truncatedBefore(at),
+    );
+  }
+
+  /// 按作用域保存重复践行编辑。
+  Future<void> savePracticeWithScope({
+    required int id,
+    required PracticeEditScope scope,
+    required DateTime occurrenceAt,
+    required String title,
+    required String body,
+    required String format,
+    required DateTime scheduleAt,
+    DateTime? scheduleEndAt,
+    bool allDay = false,
+    String recurFreq = '',
+    int recurInterval = 1,
+    String? recurByday,
+    DateTime? recurUntil,
+    int? recurCount,
+    int remindOffsetMin = 0,
+    DateTime? remindAt,
+  }) async {
+    final note = await _db.noteById(id);
+    if (note == null) return;
+    final seriesAt =
+        occurrenceAt.isUtc ? occurrenceAt.toLocal() : occurrenceAt;
+    final start = scheduleAt.isUtc ? scheduleAt.toLocal() : scheduleAt;
+    final end = scheduleEndAt == null
+        ? null
+        : (scheduleEndAt.isUtc ? scheduleEndAt.toLocal() : scheduleEndAt);
+
+    if (scope == PracticeEditScope.all || !isRecurringFreq(note.recurFreq)) {
+      await saveNote(
+        id: id,
+        title: title,
+        body: body,
+        format: format,
+        scheduleAt: start,
+        scheduleEndAt: end,
+        clearScheduleEndAt: end == null,
+        allDay: allDay,
+        recurFreq: recurFreq,
+        recurInterval: recurInterval,
+        recurByday: recurByday,
+        clearRecurByday: recurByday == null,
+        recurUntil: recurUntil,
+        clearRecurUntil: recurUntil == null,
+        recurCount: recurCount,
+        clearRecurCount: recurCount == null,
+        remindOffsetMin: remindOffsetMin,
+        remindAt: remindAt,
+        clearRemindAt: remindAt == null,
+      );
+      return;
+    }
+
+    if (scope == PracticeEditScope.thisOnly) {
+      final ov = OccurrenceOverride(
+        occurrenceAt: seriesAt.toUtc(),
+        scheduleAt: start.toUtc(),
+        scheduleEndAt: end?.toUtc(),
+        allDay: allDay,
+        title: title,
+        body: body,
+      );
+      await saveNote(
+        id: id,
+        recurExceptions: note.recurExceptions.withOverride(ov),
+      );
+      return;
+    }
+
+    // 此及后续：截断旧系列，从此次起新建系列
+    final untilDay = DateTime(seriesAt.year, seriesAt.month, seriesAt.day)
+        .subtract(const Duration(days: 1));
+    final untilEnd = DateTime(
+      untilDay.year,
+      untilDay.month,
+      untilDay.day,
+      23,
+      59,
+      59,
+      999,
+    );
+    final oldStart = note.scheduleAt;
+    if (oldStart != null) {
+      final os = oldStart.isUtc ? oldStart.toLocal() : oldStart;
+      if (!os.isBefore(seriesAt)) {
+        await saveNote(
+          id: id,
+          title: title,
+          body: body,
+          format: format,
+          scheduleAt: start,
+          scheduleEndAt: end,
+          clearScheduleEndAt: end == null,
+          allDay: allDay,
+          recurFreq: recurFreq,
+          recurInterval: recurInterval,
+          recurByday: recurByday,
+          clearRecurByday: recurByday == null,
+          recurUntil: recurUntil,
+          clearRecurUntil: recurUntil == null,
+          recurCount: recurCount,
+          clearRecurCount: recurCount == null,
+          remindOffsetMin: remindOffsetMin,
+          remindAt: remindAt,
+          clearRemindAt: remindAt == null,
+          recurExceptions: RecurExceptions.empty,
+        );
+        return;
+      }
+    }
+    await saveNote(
+      id: id,
+      recurUntil: untilEnd,
+      clearRecurCount: true,
+      recurExceptions: note.recurExceptions.truncatedBefore(seriesAt),
+    );
+    await addNote(
+      kind: note.kind,
+      title: title,
+      body: body,
+      format: format,
+      scheduleAt: start,
+      scheduleEndAt: end,
+      allDay: allDay,
+      remindAt: remindAt,
+      recurFreq: recurFreq,
+      recurInterval: recurInterval,
+      recurByday: recurByday,
+      recurUntil: recurUntil,
+      recurCount: recurCount,
+      remindOffsetMin: remindOffsetMin,
+    );
   }
 
   /// 备忘拖拽排序（已弃用 UI；保留 API 兼容）。
@@ -477,12 +679,15 @@ class AppStore extends ChangeNotifier {
         await removeNote(note.id);
       }
       existing = await _db.listNotes();
+      // 用户软删过的默认条（仍带 default:id）不再自动补回
+      final dismissedIds = await _db.deletedDefaultPracticeIds();
 
       for (final slot in kDefaultPracticeSlots) {
         final catalog = slot.syncSnapshot();
         final sourceKey = defaultPracticeSourceKey(slot.id);
         final note = _findDefaultPracticeNote(existing, slot);
         if (note == null) {
+          if (dismissedIds.contains(slot.id)) continue;
           final at = defaultPracticeStart(slot).toUtc();
           await addNote(
             kind: kNoteKindPractice,

@@ -21,6 +21,8 @@ SCHEMAS = [
     ROOT / "schema_practice_completions.sql",
     ROOT / "schema_default_catalog_snap.sql",
     ROOT / "schema_note_created_at.sql",
+    ROOT / "schema_cover_thumb.sql",
+    ROOT / "schema_schedule_span.sql",
     ROOT / "schema_daily_ops.sql",
     ROOT / "schema_notif_actor_select.sql",
     ROOT / "schema_notif_owner_delete.sql",

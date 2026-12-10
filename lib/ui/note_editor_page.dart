@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_quill/flutter_quill.dart';
@@ -7,15 +8,18 @@ import 'package:uuid/uuid.dart';
 
 import '../auth/auth_service.dart';
 import '../domain/ai_text.dart';
+import '../domain/feature_flags.dart';
 import '../domain/models.dart';
 import '../domain/note_recur.dart';
 import '../domain/note_title.dart';
+import '../domain/recur_exceptions.dart';
 import '../media/note_image_upload.dart';
 import '../state/app_store.dart';
 import 'busy.dart';
 import 'format.dart';
 import 'note_ai_panel.dart';
 import 'note_quill.dart';
+import 'practice_scope_dialog.dart';
 import 'quill_image_embed.dart';
 import 'voice_input_bar.dart';
 import 'widgets/cover_image.dart';
@@ -26,6 +30,7 @@ class NoteEditorPage extends StatefulWidget {
     this.noteId,
     this.initialKind,
     this.initialScheduleAt,
+    this.initialOccurrenceAt,
     this.initialParentUuid,
     this.seedTitle,
     this.seedBody,
@@ -35,6 +40,9 @@ class NoteEditorPage extends StatefulWidget {
   final int? noteId;
   final String? initialKind;
   final DateTime? initialScheduleAt;
+
+  /// 编辑重复系列中的某一实例（用于作用域保存）。
+  final DateTime? initialOccurrenceAt;
 
   /// 非空表示编辑/新建章节（无封面）。
   final String? initialParentUuid;
@@ -60,6 +68,9 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
   /// 践行一律排期；开关仅作内部态，UI 不再提供「不排期」。
   bool _scheduleEnabled = true;
   DateTime? _scheduleAt;
+  DateTime? _scheduleEndAt;
+  bool _allDay = false;
+  DateTime? _occurrenceAt;
   DateTime? _remindAt;
   String _recurFreq = kRecurOnce;
   String? _recurByday;
@@ -70,6 +81,8 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
   int _remindOffsetMin = 0;
   bool _listed = false;
   String _coverUrl = '';
+  /// 本地新选封面（未上传）；发布时直传原图，缩略图用七牛。
+  Uint8List? _coverLocalBytes;
   bool _loading = true;
   bool _saving = false;
   /// 进入页 / 成功保存后的指纹；未改动则跳过落库。
@@ -142,6 +155,12 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
   void _ensurePracticeSchedule() {
     _scheduleEnabled = true;
     _scheduleAt ??= DateTime.now().add(const Duration(minutes: 5));
+    if (_allDay && _scheduleAt != null) {
+      _scheduleAt = normalizeAllDayStart(_scheduleAt!);
+      _scheduleEndAt = normalizeAllDayEndExclusive(_scheduleAt!);
+    } else if (_scheduleEndAt == null && _scheduleAt != null) {
+      _scheduleEndAt = _scheduleAt!.add(const Duration(hours: 1));
+    }
     if (_remindOffsetMin < 0) {
       _remindAt = null;
     } else {
@@ -151,6 +170,8 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
 
   void _clearScheduleFields() {
     _scheduleAt = null;
+    _scheduleEndAt = null;
+    _allDay = false;
     _remindAt = null;
     _recurFreq = kRecurOnce;
     _recurByday = null;
@@ -258,7 +279,40 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
         selection: const TextSelection.collapsed(offset: 0),
       );
       _quill.addListener(_onQuillDocChanged);
+      _occurrenceAt = widget.initialOccurrenceAt?.toLocal() ??
+          n.scheduleAt?.toLocal();
+      _allDay = n.allDay;
       _scheduleAt = n.scheduleAt?.toLocal();
+      _scheduleEndAt = n.scheduleEndAt?.toLocal();
+      if (_occurrenceAt != null) {
+        final ov = n.recurExceptions.overrideFor(_occurrenceAt!);
+        if (ov != null) {
+          if (ov.title != null) _titleCtrl.text = ov.title!;
+          if (ov.body != null) {
+            _quill.removeListener(_onQuillDocChanged);
+            _quill.dispose();
+            _quill = QuillController(
+              document: documentFromBody(ov.body!, format: n.format),
+              selection: const TextSelection.collapsed(offset: 0),
+            );
+            _quill.addListener(_onQuillDocChanged);
+          }
+          if (ov.scheduleAt != null) {
+            _scheduleAt = ov.scheduleAt!.toLocal();
+          } else {
+            _scheduleAt = _occurrenceAt;
+          }
+          if (ov.scheduleEndAt != null) {
+            _scheduleEndAt = ov.scheduleEndAt!.toLocal();
+          }
+          if (ov.allDay != null) _allDay = ov.allDay!;
+        } else if (isRecurringFreq(n.recurFreq)) {
+          final span = occurrenceDisplaySpan(n, _occurrenceAt!);
+          _scheduleAt = span.start;
+          _scheduleEndAt = span.end;
+          _allDay = span.allDay;
+        }
+      }
       _remindAt = n.remindAt?.toLocal();
       _recurFreq = normalizeRecurFreq(n.recurFreq);
       _recurByday = n.recurByday;
@@ -297,6 +351,7 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       _listed = n.isListed;
       _cityCtrl.text = n.city;
       _coverUrl = _isChapter ? '' : n.coverUrl;
+      _coverLocalBytes = null;
     }
     setState(() => _loading = false);
     _captureBaseline();
@@ -315,6 +370,8 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       'title': _titleCtrl.text,
       'body': bodyToStorage(_quill),
       'schedule_at': _scheduleAt?.toIso8601String(),
+      'schedule_end_at': _scheduleEndAt?.toIso8601String(),
+      'all_day': _allDay,
       'remind_at': _remindAt?.toIso8601String(),
       'recur_freq': _recurFreq,
       'recur_byday': _recurByday,
@@ -326,6 +383,7 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       'schedule_enabled': _scheduleEnabled,
       'city': _cityCtrl.text.trim(),
       'cover_url': _coverUrl.trim(),
+      'cover_local': _coverLocalBytes?.length ?? 0,
     });
   }
 
@@ -333,24 +391,30 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     final uid = AuthService.instance.currentUser?.id ?? '';
     if (uid.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('请先登录再上传封面')),
+        const SnackBar(content: Text('请先登录再设置封面')),
       );
       return;
     }
     try {
-      final url = await runBusy(
-        context,
-        message: '上传封面…',
-        task: () => pickAndUploadNoteImage(userId: uid, folder: 'covers'),
-      );
-      if (!mounted || url == null || url.isEmpty) return;
-      setState(() => _coverUrl = url);
+      final raw = await pickLocalCoverBytes();
+      if (!mounted || raw == null) return;
+      setState(() {
+        // 仅本地预览；发布时直传（超限已在选图时拒绝）
+        _coverLocalBytes = raw;
+        _coverUrl = '';
+      });
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('封面上传失败：$e')),
+        SnackBar(content: Text('封面选择失败：$e')),
       );
     }
+  }
+
+  Future<String?> _ensureCoverUploaded(String uid) async {
+    final local = _coverLocalBytes;
+    if (local == null || local.isEmpty) return null;
+    return uploadCoverBytes(userId: uid, rawBytes: local);
   }
 
   Future<void> _insertBodyImage() async {
@@ -362,12 +426,19 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       return;
     }
     try {
+      // 先选图（勿盖在 loading 对话框上，否则部分机型选图直接失败）
+      final raw = await pickNoteImageBytes();
+      if (!mounted || raw == null) return;
       final url = await runBusy(
         context,
         message: '上传图片…',
-        task: () => pickAndUploadNoteImage(userId: uid, folder: 'note-images'),
+        task: () => uploadNoteImageBytes(
+          userId: uid,
+          folder: 'note-images',
+          rawBytes: raw,
+        ),
       );
-      if (!mounted || url == null || url.isEmpty) return;
+      if (!mounted || url.isEmpty) return;
       final index = _quill.selection.baseOffset;
       final i = index < 0 ? _quill.document.length - 1 : index;
       _quill.document.insert(i, BlockEmbed.image(url));
@@ -412,40 +483,58 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     super.dispose();
   }
 
-  Future<void> _pickDateTime({required bool schedule}) async {
+  Future<void> _pickDateTime({required bool schedule, bool end = false}) async {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    var initial = (schedule ? _scheduleAt : _remindAt) ?? now.add(const Duration(minutes: 5));
-    if (initial.isBefore(now)) {
+    var initial = end
+        ? (_scheduleEndAt ??
+            _scheduleAt?.add(const Duration(hours: 1)) ??
+            now.add(const Duration(hours: 1)))
+        : ((schedule ? _scheduleAt : _remindAt) ??
+            now.add(const Duration(minutes: 5)));
+    if (!end && initial.isBefore(now)) {
       initial = now.add(const Duration(minutes: 5));
     }
     final day = await showDatePicker(
       context: context,
       initialDate: DateTime(initial.year, initial.month, initial.day),
-      firstDate: today,
+      firstDate: _allDay || end ? DateTime(2000) : today,
       lastDate: DateTime(2100),
     );
     if (day == null || !mounted) return;
-    final time = await showTimePicker(
-      context: context,
-      initialTime: TimeOfDay.fromDateTime(initial),
-    );
-    if (time == null || !mounted) return;
-    final dt = DateTime(day.year, day.month, day.day, time.hour, time.minute);
-    if (!dt.isAfter(DateTime.now())) {
+    DateTime dt;
+    if (_allDay && schedule) {
+      dt = DateTime(day.year, day.month, day.day);
+    } else {
+      final time = await showTimePicker(
+        context: context,
+        initialTime: TimeOfDay.fromDateTime(initial),
+      );
+      if (time == null || !mounted) return;
+      dt = DateTime(day.year, day.month, day.day, time.hour, time.minute);
+    }
+    if (!end && !_allDay && schedule && !dt.isAfter(DateTime.now())) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            schedule ? '践行开始时间须晚于现在' : '提醒时间须晚于现在',
-          ),
-        ),
+        const SnackBar(content: Text('践行开始时间须晚于现在')),
       );
       return;
     }
     setState(() {
-      if (schedule) {
+      if (end) {
+        _scheduleEndAt = _allDay ? normalizeAllDayEndExclusive(dt) : dt;
+        if (_scheduleAt != null && !_scheduleEndAt!.isAfter(_scheduleAt!)) {
+          _scheduleEndAt = _allDay
+              ? normalizeAllDayEndExclusive(_scheduleAt!)
+              : _scheduleAt!.add(const Duration(hours: 1));
+        }
+      } else if (schedule) {
         _scheduleAt = dt;
+        if (_allDay) {
+          _scheduleEndAt = normalizeAllDayEndExclusive(dt);
+        } else if (_scheduleEndAt == null || !_scheduleEndAt!.isAfter(dt)) {
+          _scheduleEndAt = dt.add(const Duration(hours: 1));
+        }
         if (_scheduleActive) {
           if (_recurFreq == kRecurWeekly) {
             _recurByday = weekdayToByDay(dt);
@@ -837,8 +926,26 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     var offset = 0;
     DateTime? remind = _remindAt;
     DateTime? schedule = _scheduleAt;
+    DateTime? scheduleEnd = _scheduleEndAt;
+    var allDay = _allDay;
 
     if (_scheduleActive) {
+      if (allDay && schedule != null) {
+        schedule = normalizeAllDayStart(schedule);
+        scheduleEnd = scheduleEnd == null
+            ? normalizeAllDayEndExclusive(schedule)
+            : normalizeAllDayEndExclusive(
+                scheduleEnd.subtract(const Duration(minutes: 1)),
+              );
+        if (!scheduleEnd.isAfter(schedule)) {
+          scheduleEnd = normalizeAllDayEndExclusive(schedule);
+        }
+      }
+      if (schedule != null &&
+          scheduleEnd != null &&
+          !scheduleEnd.isAfter(schedule)) {
+        scheduleEnd = schedule.add(const Duration(hours: 1));
+      }
       offset = _remindOffsetMin < 0 ? -1 : _remindOffsetMin;
       remind = schedule == null ? null : remindAtFromOffset(schedule, offset);
       if (freq == kRecurWeekly) {
@@ -860,6 +967,8 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       }
     } else {
       schedule = null;
+      scheduleEnd = null;
+      allDay = false;
       remind = null;
       byday = null;
       until = null;
@@ -867,10 +976,44 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       offset = 0;
     }
 
+    PracticeEditScope? editScope;
+    final editingRecurring = _existing != null &&
+        _isPractice &&
+        isRecurringFreq(_existing!.recurFreq) &&
+        (_occurrenceAt ?? _existing!.scheduleAt) != null;
+    if (editingRecurring) {
+      editScope = await showPracticeScopeDialog(
+        context,
+        title: '保存重复践行',
+        actionLabel: '保存',
+      );
+      if (editScope == null || !mounted) return false;
+    }
+
     final store = context.read<AppStore>();
+    final uid = AuthService.instance.currentUser?.id ?? '';
     _saving = true;
     try {
       Future<void> task() async {
+        var cover = _kind == kNoteKindInsight && !_isChapter
+            ? _coverUrl.trim()
+            : '';
+        if (_kind == kNoteKindInsight &&
+            !_isChapter &&
+            _coverLocalBytes != null &&
+            _coverLocalBytes!.isNotEmpty) {
+          if (uid.isEmpty) throw StateError('请先登录');
+          final uploaded = await _ensureCoverUploaded(uid);
+          if (uploaded != null && uploaded.isNotEmpty) {
+            cover = uploaded;
+            _coverUrl = cover;
+            _coverLocalBytes = null;
+          }
+        }
+        if (_kind != kNoteKindInsight || _isChapter) {
+          cover = '';
+        }
+
         if (_existing == null) {
           final id = await store.addNote(
             kind: _kind,
@@ -878,6 +1021,8 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
             body: body,
             format: kNoteFormatQuill,
             scheduleAt: schedule,
+            scheduleEndAt: scheduleEnd,
+            allDay: allDay,
             remindAt: remind,
             recurFreq: freq == kRecurOnce ? '' : freq,
             recurByday: byday,
@@ -885,10 +1030,8 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
             recurCount: count,
             remindOffsetMin: offset,
             city: _isChapter ? '' : _cityCtrl.text.trim(),
-            coverUrl:
-                _kind == kNoteKindInsight && !_isChapter
-                    ? _coverUrl.trim()
-                    : '',
+            coverUrl: cover,
+            coverThumbUrl: '',
             parentUuid: _parentUuid,
           );
           final created = await store.db.noteById(id);
@@ -897,6 +1040,24 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
             await store.setNoteListing(noteId: created.id, listed: true);
             _listed = true;
           }
+        } else if (editScope != null) {
+          await store.savePracticeWithScope(
+            id: _existing!.id,
+            scope: editScope,
+            occurrenceAt: _occurrenceAt ?? _existing!.scheduleAt!,
+            title: title,
+            body: body,
+            format: kNoteFormatQuill,
+            scheduleAt: schedule!,
+            scheduleEndAt: scheduleEnd,
+            allDay: allDay,
+            recurFreq: freq == kRecurOnce ? '' : freq,
+            recurByday: byday,
+            recurUntil: until,
+            recurCount: count,
+            remindOffsetMin: offset,
+            remindAt: remind,
+          );
         } else {
           await store.saveNote(
             id: _existing!.id,
@@ -906,6 +1067,9 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
             format: kNoteFormatQuill,
             scheduleAt: schedule,
             clearScheduleAt: schedule == null,
+            scheduleEndAt: scheduleEnd,
+            clearScheduleEndAt: scheduleEnd == null,
+            allDay: allDay,
             remindAt: remind,
             clearRemindAt: remind == null,
             recurFreq: freq == kRecurOnce ? '' : freq,
@@ -917,11 +1081,10 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
             clearRecurCount: count == null,
             remindOffsetMin: offset,
             city: _isChapter ? '' : _cityCtrl.text.trim(),
-            coverUrl:
-                _kind == kNoteKindInsight && !_isChapter
-                    ? _coverUrl.trim()
-                    : '',
+            coverUrl: cover,
+            coverThumbUrl: '',
             clearCoverUrl: _kind != kNoteKindInsight || _isChapter,
+            clearCoverThumbUrl: true,
             parentUuid: _parentUuid,
           );
           if (_kind == kNoteKindInsight) {
@@ -940,7 +1103,12 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       if (!mounted) {
         await task();
       } else {
-        await runBusy(context, message: _busyMessage, task: task);
+        final msg = (_kind == kNoteKindInsight &&
+                _coverLocalBytes != null &&
+                _coverLocalBytes!.isNotEmpty)
+            ? '正在上传封面、发布…'
+            : _busyMessage;
+        await runBusy(context, message: msg, task: task);
       }
       // 采基线前同步 listed，避免文章/谏言保存后仍判脏
       _captureBaseline();
@@ -1095,11 +1263,14 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
   /// 与阅读页 `.reader-cover` / CoverImage 16:9 一致，所见即所得。
   Widget _coverPicker(ColorScheme cs) {
     final url = _coverUrl.trim();
+    final local = _coverLocalBytes;
+    final hasCover =
+        (local != null && local.isNotEmpty) || url.isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          '封面（与发布后阅读页同为 16:9）',
+          '封面（先本地预览，发布时上传；不超过 5MB）',
           style: Theme.of(context).textTheme.labelMedium,
         ),
         const SizedBox(height: 6),
@@ -1109,7 +1280,7 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             onTap: _aiBusy ? null : _pickCover,
-            child: url.isEmpty
+            child: !hasCover
                 ? const AspectRatio(
                     aspectRatio: 16 / 9,
                     child: Center(
@@ -1118,7 +1289,7 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
                         children: [
                           Icon(Icons.add_photo_alternate_outlined, size: 28),
                           SizedBox(height: 6),
-                          Text('上传封面', style: TextStyle(fontSize: 13)),
+                          Text('添加封面', style: TextStyle(fontSize: 13)),
                         ],
                       ),
                     ),
@@ -1127,6 +1298,7 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
                     children: [
                       CoverImage(
                         url: url,
+                        bytes: local,
                         aspectRatio: 16 / 9,
                         borderRadius: 0,
                       ),
@@ -1152,7 +1324,10 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
                               ),
                               onPressed: _aiBusy
                                   ? null
-                                  : () => setState(() => _coverUrl = ''),
+                                  : () => setState(() {
+                                        _coverUrl = '';
+                                        _coverLocalBytes = null;
+                                      }),
                               child: const Text('清除'),
                             ),
                           ],
@@ -1194,9 +1369,11 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             children: [
-              if (_coverUrl.trim().isNotEmpty) ...[
+              if (_coverLocalBytes != null ||
+                  _coverUrl.trim().isNotEmpty) ...[
                 CoverImage(
                   url: _coverUrl.trim(),
+                  bytes: _coverLocalBytes,
                   aspectRatio: 16 / 9,
                   borderRadius: 10,
                 ),
@@ -1259,13 +1436,59 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
 
   List<Widget> _scheduleOptions() {
     return [
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        dense: true,
+        title: const Text('全天'),
+        value: _allDay,
+        onChanged: (v) {
+          setState(() {
+            _allDay = v;
+            if (_scheduleAt != null) {
+              if (v) {
+                _scheduleAt = normalizeAllDayStart(_scheduleAt!);
+                _scheduleEndAt = normalizeAllDayEndExclusive(_scheduleAt!);
+              } else {
+                _scheduleAt = DateTime(
+                  _scheduleAt!.year,
+                  _scheduleAt!.month,
+                  _scheduleAt!.day,
+                  9,
+                );
+                _scheduleEndAt = _scheduleAt!.add(const Duration(hours: 1));
+              }
+              _remindAt = remindAtFromOffset(_scheduleAt, _remindOffsetMin);
+            }
+          });
+        },
+      ),
       ListTile(
         contentPadding: EdgeInsets.zero,
         dense: true,
-        title: const Text('践行时间'),
-        subtitle: Text(_scheduleAt == null ? '未设置' : ymdHm(_scheduleAt!)),
+        title: Text(_allDay ? '开始日期' : '开始时间'),
+        subtitle: Text(
+          _scheduleAt == null
+              ? '未设置'
+              : (_allDay ? ymd(_scheduleAt!) : ymdHm(_scheduleAt!)),
+        ),
         trailing: TextButton(
           onPressed: () => _pickDateTime(schedule: true),
+          child: const Text('选择'),
+        ),
+      ),
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        dense: true,
+        title: Text(_allDay ? '结束日期' : '结束时间'),
+        subtitle: Text(
+          _scheduleEndAt == null
+              ? '未设置'
+              : (_allDay
+                  ? ymd(_scheduleEndAt!.subtract(const Duration(minutes: 1)))
+                  : ymdHm(_scheduleEndAt!)),
+        ),
+        trailing: TextButton(
+          onPressed: () => _pickDateTime(schedule: true, end: true),
           child: const Text('选择'),
         ),
       ),
@@ -1659,76 +1882,82 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
               ),
             ),
           ),
-          Divider(height: 1, color: cs.outline),
-          Material(
-            color: const Color(0xFFF7F7F8),
-            child: SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(4, 4, 8, 4),
-                child: Row(
-                  children: [
-                    InkWell(
-                      onTap: _aiBusy ? null : _openAiAssistant,
-                      borderRadius: BorderRadius.circular(8),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 10,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.auto_awesome,
-                              size: 18,
-                              color: _aiBusy
-                                  ? const Color(0xFFAAAAAA)
-                                  : const Color(0xFF111111),
+          // AI 关闭时仍保留「分享为感想 / 安排到践行」；章节编辑无底栏
+          if (kAiAssistantEnabled || !_isChapter) ...[
+            Divider(height: 1, color: cs.outline),
+            Material(
+              color: const Color(0xFFF7F7F8),
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 4, 8, 4),
+                  child: Row(
+                    children: [
+                      if (kAiAssistantEnabled)
+                        InkWell(
+                          onTap: _aiBusy ? null : _openAiAssistant,
+                          borderRadius: BorderRadius.circular(8),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 10,
                             ),
-                            const SizedBox(width: 6),
-                            Text(
-                              'AI 助手',
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                                color: _aiBusy
-                                    ? const Color(0xFFAAAAAA)
-                                    : const Color(0xFF111111),
-                              ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.auto_awesome,
+                                  size: 18,
+                                  color: _aiBusy
+                                      ? const Color(0xFFAAAAAA)
+                                      : const Color(0xFF111111),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'AI 助手',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: _aiBusy
+                                        ? const Color(0xFFAAAAAA)
+                                        : const Color(0xFF111111),
+                                  ),
+                                ),
+                              ],
                             ),
-                          ],
+                          ),
                         ),
-                      ),
-                    ),
-                    const Spacer(),
-                    if (!_isChapter && _kind != kNoteKindInsight)
-                      TextButton(
-                        onPressed: _aiBusy
-                            ? null
-                            : () => _forkToKind(kNoteKindInsight),
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                      const Spacer(),
+                      if (!_isChapter && _kind != kNoteKindInsight)
+                        TextButton(
+                          onPressed: _aiBusy
+                              ? null
+                              : () => _forkToKind(kNoteKindInsight),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding:
+                                const EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                          child: const Text('分享为感想'),
                         ),
-                        child: const Text('分享为感想'),
-                      ),
-                    if (!_isChapter && _kind != kNoteKindPractice)
-                      TextButton(
-                        onPressed: _aiBusy
-                            ? null
-                            : () => _forkToKind(kNoteKindPractice),
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                      if (!_isChapter && _kind != kNoteKindPractice)
+                        TextButton(
+                          onPressed: _aiBusy
+                              ? null
+                              : () => _forkToKind(kNoteKindPractice),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding:
+                                const EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                          child: const Text('安排到践行'),
                         ),
-                        child: const Text('安排到践行'),
-                      ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
+          ],
         ],
       ),
     ),

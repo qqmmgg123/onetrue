@@ -26,6 +26,8 @@ class PracticeListItem {
 
 /// 当下列表分栏。
 const kPracticeListToday = 'today';
+/// 已排期、开始日在明日及以后（尚未到开始时间）。
+const kPracticeListNotStarted = 'not_started';
 const kPracticeListExpired = 'expired';
 /// 历史兼容常量；UI 已移除「未排期」分栏。
 const kPracticeListUnscheduled = 'unscheduled';
@@ -81,12 +83,24 @@ DateTime _day(DateTime t) =>
 bool matchesPracticeListMode(Note n, String mode, {DateTime? now}) {
   if (!_isPractice(n)) return false;
   final n0 = now ?? DateTime.now();
-  final today = _day(n0);
+  final today = _day(n0.toLocal());
   switch (mode) {
     case kPracticeListToday:
       if (n.isCompleted || n.scheduleAt == null) return false;
       final local = n.scheduleAt!.isUtc ? n.scheduleAt!.toLocal() : n.scheduleAt!;
       return _day(local) == today;
+    case kPracticeListNotStarted:
+      if (n.isCompleted || n.scheduleAt == null) return false;
+      if (isRecurringFreq(n.recurFreq)) {
+        final tomorrow = today.add(const Duration(days: 1));
+        final next = nextOccurrenceAfter(
+          n,
+          tomorrow.subtract(const Duration(minutes: 1)),
+        );
+        return next != null && _day(next).isAfter(today);
+      }
+      final local = n.scheduleAt!.isUtc ? n.scheduleAt!.toLocal() : n.scheduleAt!;
+      return _day(local).isAfter(today);
     case kPracticeListExpired:
       if (n.isCompleted || n.scheduleAt == null) return false;
       final local = n.scheduleAt!.isUtc ? n.scheduleAt!.toLocal() : n.scheduleAt!;
@@ -98,6 +112,56 @@ bool matchesPracticeListMode(Note n, String mode, {DateTime? now}) {
     default:
       return n.isUnscheduledPractice;
   }
+}
+
+/// 今日列表：结束时间（全天按当日末）已过 → 显示「已过点」。
+bool practicePastPoint(
+  PracticeListItem item, {
+  String mode = kPracticeListToday,
+  DateTime? now,
+}) {
+  if (mode != kPracticeListToday) return false;
+  final seriesAt = item.occurrenceAt ?? item.note.scheduleAt;
+  if (seriesAt == null) return false;
+  final span = occurrenceDisplaySpan(item.note, seriesAt);
+  final anchor = span.allDay
+      ? DateTime(
+          span.start.year,
+          span.start.month,
+          span.start.day,
+          23,
+          59,
+          59,
+        )
+      : span.end;
+  return anchor.isBefore(now ?? DateTime.now());
+}
+
+/// 列表脚注用的展示开始时间（含 override）。
+DateTime? practiceDisplayStart(PracticeListItem item) {
+  final seriesAt = item.occurrenceAt ?? item.note.scheduleAt;
+  if (seriesAt == null) return null;
+  return occurrenceDisplaySpan(item.note, seriesAt).start;
+}
+
+/// 置顶优先，再按排期升序（已办结不走此比较）。
+int comparePracticeScheduleItems(PracticeListItem a, PracticeListItem b) {
+  final pa = a.note.isPinned;
+  final pb = b.note.isPinned;
+  if (pa != pb) return pa ? -1 : 1;
+  if (pa) {
+    final ca = a.note.pinnedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+    final cb = b.note.pinnedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+    final c = cb.compareTo(ca);
+    if (c != 0) return c;
+  }
+  final sa = a.occurrenceAt;
+  final sb = b.occurrenceAt;
+  if (sa != null && sb != null) {
+    final c = sa.compareTo(sb);
+    if (c != 0) return c;
+  }
+  return compareMemosForList(a.note, b.note);
 }
 
 List<Note> sortMemosForList(
@@ -179,6 +243,8 @@ List<PracticeListItem> practiceItemsForList(
       final day = _day(local);
       if (mode == kPracticeListToday && day == today) {
         items.add(PracticeListItem(note: n, occurrenceAt: local));
+      } else if (mode == kPracticeListNotStarted && day.isAfter(today)) {
+        items.add(PracticeListItem(note: n, occurrenceAt: local));
       } else if (mode == kPracticeListExpired && day.isBefore(today)) {
         items.add(PracticeListItem(note: n, occurrenceAt: local));
       }
@@ -192,6 +258,20 @@ List<PracticeListItem> practiceItemsForList(
         );
         if (already) continue;
         items.add(PracticeListItem(note: n, occurrenceAt: at));
+      }
+    } else if (mode == kPracticeListNotStarted) {
+      // 下一次在明日及以后的实例
+      final anchor = today
+          .add(const Duration(days: 1))
+          .subtract(const Duration(minutes: 1));
+      final next = nextOccurrenceAfter(n, anchor);
+      if (next != null && _day(next).isAfter(today)) {
+        final already = n.completedOccurrences.any(
+          (c) => samePracticeOccurrence(c.occurrenceAt, next),
+        );
+        if (!already) {
+          items.add(PracticeListItem(note: n, occurrenceAt: next));
+        }
       }
     } else if (mode == kPracticeListExpired) {
       final missed = lastOccurrenceBefore(n, today);
@@ -208,16 +288,10 @@ List<PracticeListItem> practiceItemsForList(
 
   if (mode == kPracticeListCompleted) {
     items.sort(_compareCompletedItems);
-  } else if (mode == kPracticeListToday || mode == kPracticeListExpired) {
-    items.sort((a, b) {
-      final sa = a.occurrenceAt;
-      final sb = b.occurrenceAt;
-      if (sa != null && sb != null) {
-        final c = sa.compareTo(sb);
-        if (c != 0) return c;
-      }
-      return compareMemosForList(a.note, b.note);
-    });
+  } else if (mode == kPracticeListToday ||
+      mode == kPracticeListNotStarted ||
+      mode == kPracticeListExpired) {
+    items.sort(comparePracticeScheduleItems);
   } else {
     items.sort((a, b) => compareMemosForList(a.note, b.note));
   }

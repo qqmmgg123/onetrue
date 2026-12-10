@@ -32,7 +32,7 @@ class SocialApi {
     if (id.isEmpty) return null;
     final row = await _client
         .from('profiles')
-        .select('id, nickname, avatar_url, is_admin')
+        .select('id, nickname, avatar_url, avatar_thumb_url, is_admin')
         .eq('id', id)
         .maybeSingle();
     if (row == null) return null;
@@ -44,7 +44,7 @@ class SocialApi {
     if (list.isEmpty) return {};
     final rows = await _client
         .from('profiles')
-        .select('id, nickname, avatar_url, is_admin')
+        .select('id, nickname, avatar_url, avatar_thumb_url, is_admin')
         .in_('id', list);
     final out = <String, UserProfile>{};
     for (final r in (rows as List)) {
@@ -57,6 +57,7 @@ class SocialApi {
   Future<UserProfile> upsertMyProfile({
     String? nickname,
     String? avatarUrl,
+    String? avatarThumbUrl,
   }) async {
     final uid = _uid;
     if (uid == null || uid.isEmpty) {
@@ -68,10 +69,13 @@ class SocialApi {
     };
     if (nickname != null) payload['nickname'] = nickname.trim();
     if (avatarUrl != null) payload['avatar_url'] = avatarUrl.trim();
+    if (avatarThumbUrl != null) {
+      payload['avatar_thumb_url'] = avatarThumbUrl.trim();
+    }
     final row = await _client
         .from('profiles')
         .upsert(payload)
-        .select('id, nickname, avatar_url, is_admin')
+        .select('id, nickname, avatar_url, avatar_thumb_url, is_admin')
         .single();
     return UserProfile.fromMap(Map<String, dynamic>.from(row as Map));
   }
@@ -160,18 +164,37 @@ class SocialApi {
   Future<List<MarketplaceArticle>> fetchFollowingArticles({int limit = 100}) async {
     final ids = await followingIds();
     if (ids.isEmpty) return const [];
-    final rows = await _client
-        .from('notes')
-        .select(
+    Future<List> run(String select) async {
+      return await _client
+          .from('notes')
+          .select(select)
+          .is_('deleted_at', null)
+          .in_('kind', [kNoteKindInsight, 'article'])
+          .in_('owner_id', ids)
+          .order('listed_at', ascending: false)
+          .limit(limit) as List;
+    }
+
+    List rows;
+    try {
+      rows = await run(
+        'id, title, body, format, city, cover_url, cover_thumb_url, listed_at, owner_id, '
+        'note_stats(view_count, recommend_count, comment_count)',
+      );
+    } catch (e) {
+      final s = '$e';
+      if (s.contains('cover_thumb_url') ||
+          s.contains('PGRST204') ||
+          s.contains('42703')) {
+        rows = await run(
           'id, title, body, format, city, cover_url, listed_at, owner_id, '
           'note_stats(view_count, recommend_count, comment_count)',
-        )
-        .is_('deleted_at', null)
-        .in_('kind', [kNoteKindInsight, 'article'])
-        .in_('owner_id', ids)
-        .order('listed_at', ascending: false)
-        .limit(limit);
-    return (rows as List).map((r) {
+        );
+      } else {
+        rethrow;
+      }
+    }
+    return rows.map((r) {
       return _articleFromMap(Map<String, dynamic>.from(r as Map));
     }).toList();
   }
@@ -206,6 +229,7 @@ class SocialApi {
       format: '${map['format'] ?? 'plain'}',
       city: '${map['city'] ?? ''}',
       coverUrl: '${map['cover_url'] ?? ''}',
+      coverThumbUrl: '${map['cover_thumb_url'] ?? ''}',
       listedAt: listedAt,
       ownerId: '${map['owner_id'] ?? ''}',
       viewCount: viewCount,
@@ -384,14 +408,33 @@ class SocialApi {
     if (ids.isEmpty) return const [];
 
     // 含 kind：作者自己改类型后仍能读到行，标成下架 stub。
-    final rows = await _client
-        .from('notes')
-        .select(
+    Future<List> run(String select) async {
+      return await _client
+          .from('notes')
+          .select(select)
+          .in_('id', ids)
+          .is_('deleted_at', null) as List;
+    }
+
+    List rows;
+    try {
+      rows = await run(
+        'id, title, body, format, city, cover_url, cover_thumb_url, listed_at, owner_id, kind, '
+        'note_stats(view_count, recommend_count, comment_count)',
+      );
+    } catch (e) {
+      final s = '$e';
+      if (s.contains('cover_thumb_url') ||
+          s.contains('PGRST204') ||
+          s.contains('42703')) {
+        rows = await run(
           'id, title, body, format, city, cover_url, listed_at, owner_id, kind, '
           'note_stats(view_count, recommend_count, comment_count)',
-        )
-        .in_('id', ids)
-        .is_('deleted_at', null);
+        );
+      } else {
+        rethrow;
+      }
+    }
     final byId = <String, MarketplaceArticle>{};
     for (final r in (rows as List)) {
       final map = Map<String, dynamic>.from(r as Map);

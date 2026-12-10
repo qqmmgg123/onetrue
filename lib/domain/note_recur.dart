@@ -246,7 +246,7 @@ List<DateTime> expandOccurrences(
 
     final inWindow =
         !cursor.isBefore(windowFrom) && !cursor.isAfter(windowTo);
-    if (inWindow) {
+    if (inWindow && !note.recurExceptions.isExcluded(cursor)) {
       out.add(cursor);
       if (out.length >= safetyCap) break;
     }
@@ -344,21 +344,69 @@ List<DateTime> occurrencesOnDay(Note note, DateTime day) {
   return expandOccurrences(note, from: from, to: to, safetyCap: 8);
 }
 
-/// 月历/列表：把笔记按「实例日」归桶（重复日程可落多天）。
+/// 月历/列表：按「展示日」归桶；全天优先用系列实例日，避免 UTC 午夜偏一天。
 Map<DateTime, List<({Note note, DateTime at})>> notesGroupedByDay(
   List<Note> notes, {
   required DateTime from,
   required DateTime to,
 }) {
   final map = <DateTime, List<({Note note, DateTime at})>>{};
+  final windowFrom = from.isUtc ? from.toLocal() : from;
+  final windowTo = to.isUtc ? to.toLocal() : to;
+  final fromDay = _dateOnly(windowFrom);
+  final toDay = _dateOnly(windowTo);
+  // 稍扩大展开窗，以便覆盖把实例挪进窗口内
+  final expandFrom = windowFrom.subtract(const Duration(days: 2));
+  final expandTo = windowTo.add(const Duration(days: 2));
   for (final n in notes) {
-    if (n.isScheduledPractice) {
-      final occ = expandOccurrences(n, from: from, to: to);
-      for (final at in occ) {
-        final key = _dateOnly(at);
-        map.putIfAbsent(key, () => []).add((note: n, at: at));
-      }
+    if (!n.isScheduledPractice) continue;
+    final occ = expandOccurrences(n, from: expandFrom, to: expandTo);
+    for (final seriesAt in occ) {
+      final span = occurrenceDisplaySpan(n, seriesAt);
+      // 全天：用系列实例的日历日，避免存 UTC 午夜导致偏天
+      final bucket = span.allDay
+          ? _dateOnly(seriesAt)
+          : _dateOnly(span.start);
+      if (bucket.isBefore(fromDay) || bucket.isAfter(toDay)) continue;
+      map.putIfAbsent(bucket, () => []).add((note: n, at: seriesAt));
     }
   }
   return map;
+}
+
+/// 某次实例的展示开始/结束（应用 override）。
+({DateTime start, DateTime end, bool allDay}) occurrenceDisplaySpan(
+  Note note,
+  DateTime seriesAt,
+) {
+  final ov = note.recurExceptions.overrideFor(seriesAt);
+  final allDay = ov?.allDay ?? note.allDay;
+  final seriesLocal = seriesAt.isUtc ? seriesAt.toLocal() : seriesAt;
+  if (allDay) {
+    // 全天统一按系列日的 0:00–次日 0:00，不跟 UTC 存盘偏移走
+    final day = _dateOnly(
+      ov?.scheduleAt != null
+          ? (ov!.scheduleAt!.isUtc ? ov.scheduleAt!.toLocal() : ov.scheduleAt!)
+          : seriesLocal,
+    );
+    // 若 override 的日期和系列日差太远，仍以系列日为准（此活动改全天）
+    final bucket = ov?.allDay == true ? _dateOnly(seriesLocal) : day;
+    return (
+      start: bucket,
+      end: bucket.add(const Duration(days: 1)),
+      allDay: true,
+    );
+  }
+  final startRaw = ov?.scheduleAt ?? seriesAt;
+  final start = startRaw.isUtc ? startRaw.toLocal() : startRaw;
+  if (ov?.scheduleEndAt != null) {
+    final end = ov!.scheduleEndAt!.isUtc
+        ? ov.scheduleEndAt!.toLocal()
+        : ov.scheduleEndAt!;
+    if (end.isAfter(start)) {
+      return (start: start, end: end, allDay: false);
+    }
+  }
+  final end = note.endAtForStart(start) ?? start.add(const Duration(hours: 1));
+  return (start: start, end: end, allDay: false);
 }

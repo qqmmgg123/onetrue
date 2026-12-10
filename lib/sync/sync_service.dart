@@ -27,6 +27,23 @@ class SyncReport {
 
 typedef SyncProgress = void Function(String message);
 
+bool _isMissingCoverThumbColumn(Object e) {
+  final s = '$e';
+  return s.contains('cover_thumb_url') ||
+      s.contains('PGRST204') ||
+      s.contains('42703');
+}
+
+const _kArticleSelect =
+    'id, title, body, format, city, cover_url, cover_thumb_url, listed_at, owner_id, '
+    'parent_uuid, sort_order, '
+    'note_stats(view_count, recommend_count, comment_count)';
+
+const _kArticleSelectLegacy =
+    'id, title, body, format, city, cover_url, listed_at, owner_id, '
+    'parent_uuid, sort_order, '
+    'note_stats(view_count, recommend_count, comment_count)';
+
 /// 待上传的本地行（表名 + 本地 id）。
 typedef SyncRef = ({String table, int id});
 
@@ -247,7 +264,19 @@ class SyncService {
       debugPrint('upsert LWW check failed for $uuid: $e');
     }
 
-    await _client.from('notes').upsert(payload);
+    try {
+      await _client.from('notes').upsert(payload);
+    } catch (e) {
+      // Schema cache 未含 cover_thumb_url 时，仍推送封面原图，避免整单失败。
+      if (_isMissingCoverThumbColumn(e) &&
+          payload.containsKey('cover_thumb_url')) {
+        final slim = Map<String, Object?>.from(payload)
+          ..remove('cover_thumb_url');
+        await _client.from('notes').upsert(slim);
+      } else {
+        rethrow;
+      }
+    }
     return 1;
   }
 
@@ -330,6 +359,13 @@ class SyncService {
       'body': row['body'] ?? '',
       'format': row['format'] ?? 'plain',
       'schedule_at': row['schedule_at'],
+      'schedule_end_at': row['schedule_end_at'],
+      'all_day': () {
+        final v = row['all_day'];
+        if (v is bool) return v;
+        if (v is int) return v == 1;
+        return false;
+      }(),
       'remind_at': row['remind_at'],
       'recur_freq': row['recur_freq'] ?? '',
       'recur_interval': row['recur_interval'] ?? 1,
@@ -337,10 +373,25 @@ class SyncService {
       'recur_until': row['recur_until'],
       'recur_count': row['recur_count'],
       'remind_offset_min': row['remind_offset_min'] ?? 0,
+      'recur_exceptions': () {
+        final raw = row['recur_exceptions'];
+        if (raw == null) return <String, dynamic>{};
+        if (raw is Map) return Map<String, dynamic>.from(raw);
+        if (raw is String) {
+          final s = raw.trim();
+          if (s.isEmpty || s == 'null') return <String, dynamic>{};
+          try {
+            final d = jsonDecode(s);
+            if (d is Map) return Map<String, dynamic>.from(d);
+          } catch (_) {}
+        }
+        return <String, dynamic>{};
+      }(),
       'listing_status': row['listing_status'] ?? 'draft',
       'listed_at': row['listed_at'],
       'city': row['city'] ?? '',
       'cover_url': row['cover_url'] ?? '',
+      'cover_thumb_url': row['cover_thumb_url'] ?? '',
       'parent_uuid': row['parent_uuid'],
       'sort_order': row['sort_order'] ?? 0,
       'pinned_at': row['pinned_at'],
@@ -430,6 +481,14 @@ class SyncService {
         'schedule_at': remote['schedule_at'] == null
             ? null
             : _normalizeRemote(remote['schedule_at']),
+        'schedule_end_at': remote['schedule_end_at'] == null
+            ? null
+            : _normalizeRemote(remote['schedule_end_at']),
+        'all_day': () {
+          final v = remote['all_day'];
+          if (v == true || v == 1 || v == '1') return 1;
+          return 0;
+        }(),
         'remind_at': remote['remind_at'] == null
             ? null
             : _normalizeRemote(remote['remind_at']),
@@ -439,6 +498,19 @@ class SyncService {
         'recur_until': remote['recur_until'] == null
             ? null
             : _normalizeRemote(remote['recur_until']),
+        'recur_exceptions': () {
+          final raw = remote['recur_exceptions'];
+          if (raw == null) return '{}';
+          if (raw is String) {
+            final s = raw.trim();
+            return s.isEmpty || s == 'null' ? '{}' : s;
+          }
+          try {
+            return jsonEncode(raw);
+          } catch (_) {
+            return '{}';
+          }
+        }(),
         'deleted_at': remote['deleted_at'] == null
             ? null
             : _normalizeRemote(remote['deleted_at']),
@@ -447,6 +519,7 @@ class SyncService {
             : _normalizeRemote(remote['listed_at']),
         'city': remote['city'] ?? '',
         'cover_url': remote['cover_url'] ?? '',
+        'cover_thumb_url': remote['cover_thumb_url'] ?? '',
         'parent_uuid': remote['parent_uuid']?.toString(),
         'sort_order': remote['sort_order'] ?? 0,
         'pinned_at': remote['pinned_at'] == null
@@ -515,30 +588,37 @@ class SyncService {
     final cityFilter = city?.trim() ?? '';
     final ownerFilter = ownerId?.trim() ?? '';
 
-    var query = _client
-        .from('notes')
-        .select(
-          'id, title, body, format, city, cover_url, listed_at, owner_id, '
-          'parent_uuid, sort_order, '
-          'note_stats(view_count, recommend_count, comment_count)',
-        )
-        .is_('deleted_at', null)
-        .eq('kind', 'insight')
-        .is_('parent_uuid', null);
+    Future<List<dynamic>> runSelect(String select) async {
+      var query = _client
+          .from('notes')
+          .select(select)
+          .is_('deleted_at', null)
+          .eq('kind', 'insight')
+          .is_('parent_uuid', null);
 
-    if (ownerFilter.isNotEmpty) {
-      query = query.eq('owner_id', ownerFilter);
+      if (ownerFilter.isNotEmpty) {
+        query = query.eq('owner_id', ownerFilter);
+      }
+      if (cityFilter.isNotEmpty) {
+        // PostgREST：city = filter OR city = ''
+        query = query.or('city.eq.$cityFilter,city.eq.');
+      }
+
+      return await query.order('listed_at', ascending: false).limit(200) as List;
     }
-    if (cityFilter.isNotEmpty) {
-      // PostgREST：city = filter OR city = ''
-      query = query.or('city.eq.$cityFilter,city.eq.');
+
+    List<dynamic> rows;
+    try {
+      rows = await runSelect(_kArticleSelect);
+    } catch (e) {
+      if (_isMissingCoverThumbColumn(e)) {
+        rows = await runSelect(_kArticleSelectLegacy);
+      } else {
+        rethrow;
+      }
     }
 
-    final rows = await query
-        .order('listed_at', ascending: false)
-        .limit(200);
-
-    final list = (rows as List).map((row) {
+    final list = rows.map((row) {
       final map = Map<String, dynamic>.from(row as Map);
       return _articleFromMap(map);
     }).toList();
@@ -586,6 +666,7 @@ class SyncService {
       format: '${map['format'] ?? 'plain'}',
       city: '${map['city'] ?? ''}',
       coverUrl: '${map['cover_url'] ?? ''}',
+      coverThumbUrl: '${map['cover_thumb_url'] ?? ''}',
       listedAt: listedAt,
       ownerId: '${map['owner_id'] ?? ''}',
       parentUuid: parentRaw.isEmpty ? null : parentRaw,
@@ -603,19 +684,30 @@ class SyncService {
     final id = noteUuid.trim();
     if (id.isEmpty || !BakedEnv.hasSupabase) return null;
     await _settings.load();
-    final row = await _client
-        .from('notes')
-        .select(
-          'id, title, body, format, city, cover_url, listed_at, owner_id, '
-          'parent_uuid, sort_order, '
-          'note_stats(view_count, recommend_count, comment_count)',
-        )
-        .is_('deleted_at', null)
-        .eq('kind', 'insight')
-        .eq('id', id)
-        .maybeSingle();
-    if (row == null) return null;
-    return _articleFromMap(Map<String, dynamic>.from(row));
+    Future<Map<String, dynamic>?> run(String select) async {
+      final row = await _client
+          .from('notes')
+          .select(select)
+          .is_('deleted_at', null)
+          .eq('kind', 'insight')
+          .eq('id', id)
+          .maybeSingle();
+      if (row == null) return null;
+      return Map<String, dynamic>.from(row);
+    }
+
+    Map<String, dynamic>? map;
+    try {
+      map = await run(_kArticleSelect);
+    } catch (e) {
+      if (_isMissingCoverThumbColumn(e)) {
+        map = await run(_kArticleSelectLegacy);
+      } else {
+        rethrow;
+      }
+    }
+    if (map == null) return null;
+    return _articleFromMap(map);
   }
 
   /// 某感悟下的章节目录。
@@ -624,19 +716,28 @@ class SyncService {
     if (pid.isEmpty) return const [];
     await _settings.load();
     if (!BakedEnv.hasSupabase) return const [];
-    final rows = await _client
-        .from('notes')
-        .select(
-          'id, title, body, format, city, cover_url, listed_at, owner_id, '
-          'parent_uuid, sort_order, '
-          'note_stats(view_count, recommend_count, comment_count)',
-        )
-        .is_('deleted_at', null)
-        .eq('kind', 'insight')
-        .eq('parent_uuid', pid)
-        .order('sort_order', ascending: true)
-        .limit(200);
-    return (rows as List)
+    Future<List<dynamic>> run(String select) async {
+      return await _client
+          .from('notes')
+          .select(select)
+          .is_('deleted_at', null)
+          .eq('kind', 'insight')
+          .eq('parent_uuid', pid)
+          .order('sort_order', ascending: true)
+          .limit(200) as List;
+    }
+
+    List<dynamic> rows;
+    try {
+      rows = await run(_kArticleSelect);
+    } catch (e) {
+      if (_isMissingCoverThumbColumn(e)) {
+        rows = await run(_kArticleSelectLegacy);
+      } else {
+        rethrow;
+      }
+    }
+    return rows
         .map((row) => _articleFromMap(Map<String, dynamic>.from(row as Map)))
         .toList();
   }

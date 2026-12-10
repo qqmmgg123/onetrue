@@ -97,6 +97,26 @@ class QiniuUploader {
     return url;
   }
 
+  /// 七牛图片处理：已有 query 时用 `|` 拼接（如 `?v=1|imageView2/...`）。
+  static String imageViewUrl(String url, String style) {
+    final raw = playableUrl(url).trim();
+    if (raw.isEmpty) return '';
+    final styleNorm = style.replaceFirst(RegExp(r'^imageView2/'), '');
+    if (raw.contains('imageView2/') || raw.contains('imageMogr2/')) {
+      return raw;
+    }
+    final sep = raw.contains('?') ? '|' : '?';
+    return '$raw${sep}imageView2/$styleNorm';
+  }
+
+  /// 列表封面缩略（宽 720）。
+  static String coverListUrl(String url) =>
+      imageViewUrl(url, '2/w/720/q/75');
+
+  /// 列表小头像（边长 128）。
+  static String avatarListUrl(String url) =>
+      imageViewUrl(url, '1/w/128/h/128/q/80');
+
   Future<String> putFile({
     required File file,
     required String objectKey,

@@ -587,13 +587,33 @@ class _DayColumn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final visible = [
+    final allDayEvents = <({Note note, DateTime at})>[
       for (final e in events)
-        if (e.at.hour >= hourStart && e.at.hour <= hourEnd) e,
+        if (occurrenceDisplaySpan(e.note, e.at).allDay) e,
+    ];
+    final timed = <({Note note, DateTime at})>[
+      for (final e in events)
+        if (!occurrenceDisplaySpan(e.note, e.at).allDay) e,
+    ];
+    final visible = [
+      for (final e in timed)
+        if (() {
+          final span = occurrenceDisplaySpan(e.note, e.at);
+          final h = span.start.hour;
+          return h >= hourStart && h <= hourEnd;
+        }())
+          e,
     ];
     final laid = layoutCalendarEvents<({Note note, DateTime at})>(
       visible,
-      startMinuteOf: (e) => e.at.hour * 60 + e.at.minute,
+      startMinuteOf: (e) {
+        final span = occurrenceDisplaySpan(e.note, e.at);
+        return span.start.hour * 60 + span.start.minute;
+      },
+      durationMinuteOf: (e) {
+        final span = occurrenceDisplaySpan(e.note, e.at);
+        return span.end.difference(span.start).inMinutes.clamp(15, 24 * 60);
+      },
     );
     final showPreview =
         preview != null && dateOnly(preview!.day) == dateOnly(day);
@@ -633,6 +653,52 @@ class _DayColumn extends StatelessWidget {
                   ),
               ],
             ),
+            // 全天条：钉在日列顶部，避免掉进 0:00 被滚走
+            if (allDayEvents.isNotEmpty)
+              Positioned(
+                top: 2,
+                left: 2,
+                right: gutter,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final e in allDayEvents)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 2),
+                        child: Material(
+                          color: const Color(0xFFE8F0FE),
+                          borderRadius: BorderRadius.circular(4),
+                          child: InkWell(
+                            onTap: () => onTapNote(e.note, e.at),
+                            borderRadius: BorderRadius.circular(4),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 4,
+                              ),
+                              child: Text(
+                                () {
+                                  final ov = e.note.recurExceptions
+                                      .overrideFor(e.at);
+                                  final t = ov?.title?.trim();
+                                  if (t != null && t.isNotEmpty) return '全天 · $t';
+                                  return '全天 · ${e.note.displayTitle}';
+                                }(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF1A73E8),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             for (final item in laid)
               Positioned(
                 top: (item.startMin / 60.0 - hourStart) * rowH,

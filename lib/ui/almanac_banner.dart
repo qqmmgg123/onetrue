@@ -8,7 +8,17 @@ import '../social/social_api.dart';
 
 /// 当下「今日」顶上：无运营则自动黄历；有运营则只显示运营文案（可含占位符）。
 class AlmanacBanner extends StatefulWidget {
-  const AlmanacBanner({super.key});
+  const AlmanacBanner({
+    super.key,
+    this.onReady,
+    this.hidden = false,
+  });
+
+  /// 首次加载完成（成功或失败）后回调一次，供父级与践行列表同步显示。
+  final VoidCallback? onReady;
+
+  /// 为 true 时仍后台加载，但不渲染（父级统一 loading）。
+  final bool hidden;
 
   @override
   State<AlmanacBanner> createState() => _AlmanacBannerState();
@@ -19,11 +29,18 @@ class _AlmanacBannerState extends State<AlmanacBanner> {
   String _opsText = '';
   bool _loading = true;
   bool _isAdmin = false;
+  bool _readyNotified = false;
 
   @override
   void initState() {
     super.initState();
     _load();
+  }
+
+  void _notifyReady() {
+    if (_readyNotified) return;
+    _readyNotified = true;
+    widget.onReady?.call();
   }
 
   Future<void> _load() async {
@@ -51,6 +68,7 @@ class _AlmanacBannerState extends State<AlmanacBanner> {
       _isAdmin = admin;
       _loading = false;
     });
+    _notifyReady();
   }
 
   Future<void> _editOps() async {
@@ -117,11 +135,8 @@ class _AlmanacBannerState extends State<AlmanacBanner> {
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) {
-      return const Padding(
-        padding: EdgeInsets.fromLTRB(0, 12, 0, 8),
-        child: SizedBox(height: 48),
-      );
+    if (_loading || widget.hidden) {
+      return const SizedBox.shrink();
     }
     final info = _info;
     if (info == null) return const SizedBox.shrink();

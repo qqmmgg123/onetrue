@@ -15,6 +15,7 @@ import 'article_feed_card.dart';
 import 'avatar_preview.dart';
 import 'busy.dart';
 import 'contact_feedback_page.dart';
+import 'copy_practice_panel.dart';
 import 'format.dart';
 import 'note_editor_page.dart';
 import 'note_quill.dart';
@@ -64,6 +65,7 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
   bool _ttsSpeaking = false;
   bool _ttsPaused = false;
   bool _showPinyin = false;
+  bool _copyMode = false;
 
   bool get _isSelf {
     final me = AuthService.instance.currentUser?.id ?? '';
@@ -406,6 +408,7 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
         format: updated.format,
         city: updated.city,
         coverUrl: updated.coverUrl,
+        coverThumbUrl: updated.coverThumbUrl,
         listedAt: updated.listedAt ?? _article.listedAt,
         ownerId: _article.ownerId,
         parentUuid: updated.parentUuid,
@@ -657,19 +660,27 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
     final isChapter = article.isChapter;
     final coverUrl = isChapter
         ? ''
-        : ((local?.coverUrl.trim().isNotEmpty == true)
-            ? local!.coverUrl
-            : article.coverUrl);
+        : () {
+            if (local != null) {
+              final full = local.coverUrl.trim();
+              if (full.isNotEmpty) return full;
+              final thumb = local.coverThumbUrl.trim();
+              if (thumb.isNotEmpty) return thumb;
+            }
+            final full = article.coverUrl.trim();
+            if (full.isNotEmpty) return full;
+            return article.coverThumbUrl.trim();
+          }();
     final nick = _author?.displayName.trim().isNotEmpty == true
         ? _author!.displayName
         : (_isSelf
             ? (AuthService.instance.currentUser?.displayName ?? '我')
             : '作者');
-    final avatar = _isSelf
+    final avatarList = _isSelf
         ? (AuthService.instance.currentUser?.avatarUrl ??
-            _author?.avatarUrl ??
+            _author?.avatarListUrl ??
             '')
-        : (_author?.avatarUrl ?? '');
+        : (_author?.avatarListUrl ?? '');
     final chapterIndex = isChapter
         ? _chapters.indexWhere((c) => c.noteUuid == article.noteUuid)
         : -1;
@@ -694,6 +705,19 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
                   ? '朗读'
                   : (_ttsPaused ? '继续' : '暂停'),
             ),
+          ),
+          TextButton(
+            onPressed: () {
+              setState(() {
+                _copyMode = !_copyMode;
+                if (_copyMode && _ttsSpeaking) {
+                  _tts.stop();
+                  _ttsSpeaking = false;
+                  _ttsPaused = false;
+                }
+              });
+            },
+            child: Text(_copyMode ? '在抄写' : '抄写'),
           ),
           if (local != null) ...[
             TextButton(
@@ -797,7 +821,7 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
                       child: Row(
                         children: [
                           UserAvatar(
-                            url: avatar,
+                            url: avatarList,
                             nickname: nick,
                             radius: 18,
                           ),
@@ -826,7 +850,13 @@ class _MarketplaceArticlePageState extends State<MarketplaceArticlePage> {
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 const SizedBox(height: 12),
-                if (_showPinyin)
+                if (_copyMode)
+                  CopyPracticePanel(
+                    plainBody: plainTextFromNoteBody(_article.body),
+                    showPinyin: _showPinyin,
+                    onExit: () => setState(() => _copyMode = false),
+                  )
+                else if (_showPinyin)
                   PinyinText(
                     plainTextFromNoteBody(
                       _article.body,
@@ -1111,7 +1141,8 @@ class _AuthorArticlesPageState extends State<AuthorArticlesPage> {
     final uid = AuthService.instance.currentUser?.id ?? '';
     if (uid.isEmpty) return;
     try {
-      final url = await pickCropUploadAvatar(context: context, userId: uid);
+      final url =
+          await pickCropUploadAvatar(context: context, userId: uid);
       if (url == null || !mounted) return;
       await runBusy(
         context,
@@ -1129,6 +1160,7 @@ class _AuthorArticlesPageState extends State<AuthorArticlesPage> {
               _profile?.nickname ??
               '',
           avatarUrl: url,
+          avatarThumbUrl: '',
         );
       });
     } catch (e) {
@@ -1144,11 +1176,16 @@ class _AuthorArticlesPageState extends State<AuthorArticlesPage> {
     final nick = _profile?.displayName ??
         AuthService.instance.currentUser?.displayName ??
         '作者';
-    final avatar = _isSelf
+    final avatarFull = _isSelf
         ? (AuthService.instance.currentUser?.avatarUrl ??
-            _profile?.avatarUrl ??
+            _profile?.avatarDisplayUrl ??
             '')
-        : (_profile?.avatarUrl ?? '');
+        : (_profile?.avatarDisplayUrl ?? '');
+    final avatarList = _isSelf
+        ? (AuthService.instance.currentUser?.avatarUrl ??
+            _profile?.avatarListUrl ??
+            '')
+        : (_profile?.avatarListUrl ?? '');
 
     final header = Padding(
       padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
@@ -1159,11 +1196,11 @@ class _AuthorArticlesPageState extends State<AuthorArticlesPage> {
               showAvatarPreview(
                 context,
                 nickname: nick,
-                avatarUrl: avatar,
+                avatarUrl: avatarFull,
                 onChangeAvatar: _isSelf ? _changeAvatar : null,
               );
             },
-            child: UserAvatar(url: avatar, nickname: nick, radius: 40),
+            child: UserAvatar(url: avatarList, nickname: nick, radius: 40),
           ),
           const SizedBox(height: 10),
           Text(

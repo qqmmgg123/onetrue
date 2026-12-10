@@ -18,7 +18,12 @@ class UserAvatar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final raw = (url ?? '').trim();
-    final u = raw.isEmpty ? '' : QiniuUploader.playableUrl(raw);
+    // 小头像走七牛缩放；大图/预览用原图。
+    final u = raw.isEmpty
+        ? ''
+        : (radius <= 24
+            ? QiniuUploader.avatarListUrl(raw)
+            : QiniuUploader.playableUrl(raw));
     final initials = _initials(nickname);
     if (u.isEmpty) {
       return CircleAvatar(

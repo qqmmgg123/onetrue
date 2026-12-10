@@ -12,6 +12,7 @@ import '../billing/period_generator.dart' hide dateOnly;
 import '../domain/default_practices.dart';
 import '../domain/models.dart';
 import '../domain/practice_completion.dart';
+import '../domain/recur_exceptions.dart';
 import '../ui/format.dart';
 
 const _uuid = Uuid();
@@ -68,7 +69,7 @@ class AppDatabase {
     final path = p.join(dir.path, 'rent_agent.db');
     _db = await openDatabase(
       path,
-      version: 22,
+      version: 24,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
       },
@@ -95,6 +96,8 @@ class AppDatabase {
         await _upgradeToV20(db);
         await _upgradeToV21(db);
         await _upgradeToV22(db);
+        await _upgradeToV23(db);
+        await _upgradeToV24(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _upgradeToV2(db);
@@ -118,6 +121,8 @@ class AppDatabase {
         if (oldVersion < 20) await _upgradeToV20(db);
         if (oldVersion < 21) await _upgradeToV21(db);
         if (oldVersion < 22) await _upgradeToV22(db);
+        if (oldVersion < 23) await _upgradeToV23(db);
+        if (oldVersion < 24) await _upgradeToV24(db);
       },
     );
     return _db!;
@@ -596,6 +601,27 @@ UPDATE notes
 SET created_at = COALESCE(NULLIF(trim(created_at), ''), updated_at)
 WHERE created_at IS NULL OR trim(created_at) = ''
 ''',
+    );
+  }
+
+  /// 封面缩略图。
+  Future<void> _upgradeToV23(Database db) async {
+    await _tryExec(
+      db,
+      "ALTER TABLE notes ADD COLUMN cover_thumb_url TEXT NOT NULL DEFAULT ''",
+    );
+  }
+
+  /// 践行时间段 / 全天 / 重复例外（须新版本号，已装 v21–v23 的用户才会跑到）。
+  Future<void> _upgradeToV24(Database db) async {
+    await _tryExec(db, 'ALTER TABLE notes ADD COLUMN schedule_end_at TEXT');
+    await _tryExec(
+      db,
+      'ALTER TABLE notes ADD COLUMN all_day INTEGER NOT NULL DEFAULT 0',
+    );
+    await _tryExec(
+      db,
+      "ALTER TABLE notes ADD COLUMN recur_exceptions TEXT NOT NULL DEFAULT '{}'",
     );
   }
 
@@ -2255,6 +2281,8 @@ WHERE created_at IS NULL OR trim(created_at) = ''
       body: r['body'] as String? ?? '',
       format: r['format'] as String? ?? kNoteFormatPlain,
       scheduleAt: parseTs(r['schedule_at']),
+      scheduleEndAt: parseTs(r['schedule_end_at']),
+      allDay: (r['all_day'] as int?) == 1 || r['all_day'] == true,
       remindAt: parseTs(r['remind_at']),
       recurFreq: r['recur_freq'] as String? ?? '',
       recurInterval: (r['recur_interval'] as int?) ?? 1,
@@ -2262,10 +2290,12 @@ WHERE created_at IS NULL OR trim(created_at) = ''
       recurUntil: parseTs(r['recur_until']),
       recurCount: r['recur_count'] as int?,
       remindOffsetMin: (r['remind_offset_min'] as int?) ?? 0,
+      recurExceptions: RecurExceptions.parse(r['recur_exceptions']),
       listingStatus: r['listing_status'] as String? ?? kListingDraft,
       listedAt: parseTs(r['listed_at']),
       city: r['city'] as String? ?? '',
       coverUrl: r['cover_url'] as String? ?? '',
+      coverThumbUrl: r['cover_thumb_url'] as String? ?? '',
       parentUuid: r['parent_uuid'] as String?,
       sortOrder: (r['sort_order'] as int?) ?? 0,
       pinnedAt: parseTs(r['pinned_at']),
@@ -2297,6 +2327,29 @@ WHERE created_at IS NULL OR trim(created_at) = ''
     return rows.map(_noteFrom).toList();
   }
 
+  /// 用户曾删除过的默认践行目录 id（看软删条上的 `default:` 来源标记）。
+  Future<Set<String>> deletedDefaultPracticeIds() async {
+    final rows = await (await database).query(
+      'notes',
+      columns: ['source_note_uuids'],
+      where: 'deleted_at IS NOT NULL AND kind = ?',
+      whereArgs: const [kNoteKindPractice],
+    );
+    final out = <String>{};
+    for (final r in rows) {
+      final raw = r['source_note_uuids'] as String? ?? '[]';
+      try {
+        final list = jsonDecode(raw);
+        if (list is! List) continue;
+        for (final e in list) {
+          final id = defaultPracticeIdFromSourceKey('$e');
+          if (id != null) out.add(id);
+        }
+      } catch (_) {}
+    }
+    return out;
+  }
+
   Future<Note?> noteById(int id) async {
     final rows = await (await database).query(
       'notes',
@@ -2325,6 +2378,8 @@ WHERE created_at IS NULL OR trim(created_at) = ''
     required String body,
     String format = kNoteFormatPlain,
     DateTime? scheduleAt,
+    DateTime? scheduleEndAt,
+    bool allDay = false,
     DateTime? remindAt,
     String recurFreq = '',
     int recurInterval = 1,
@@ -2332,10 +2387,12 @@ WHERE created_at IS NULL OR trim(created_at) = ''
     DateTime? recurUntil,
     int? recurCount,
     int remindOffsetMin = 0,
+    RecurExceptions recurExceptions = RecurExceptions.empty,
     String listingStatus = kListingDraft,
     DateTime? listedAt,
     String city = '',
     String coverUrl = '',
+    String coverThumbUrl = '',
     String? parentUuid,
     int sortOrder = 0,
     List<String> sourceNoteUuids = const [],
@@ -2347,6 +2404,8 @@ WHERE created_at IS NULL OR trim(created_at) = ''
       'body': body,
       'format': format,
       'schedule_at': scheduleAt?.toUtc().toIso8601String(),
+      'schedule_end_at': scheduleEndAt?.toUtc().toIso8601String(),
+      'all_day': allDay ? 1 : 0,
       'remind_at': remindAt?.toUtc().toIso8601String(),
       'recur_freq': recurFreq,
       'recur_interval': recurInterval < 1 ? 1 : recurInterval,
@@ -2354,10 +2413,12 @@ WHERE created_at IS NULL OR trim(created_at) = ''
       'recur_until': recurUntil?.toUtc().toIso8601String(),
       'recur_count': recurCount,
       'remind_offset_min': remindOffsetMin < 0 ? 0 : remindOffsetMin,
+      'recur_exceptions': RecurExceptions.encode(recurExceptions),
       'listing_status': listingStatus,
       'listed_at': listedAt?.toUtc().toIso8601String(),
       'city': city.trim(),
       'cover_url': coverUrl.trim(),
+      'cover_thumb_url': coverThumbUrl.trim(),
       'parent_uuid': parentUuid,
       'sort_order': sortOrder,
       'source_note_uuids': jsonEncode(sourceNoteUuids),
@@ -2374,9 +2435,13 @@ WHERE created_at IS NULL OR trim(created_at) = ''
     String? format,
     DateTime? scheduleAt,
     bool clearScheduleAt = false,
+    DateTime? scheduleEndAt,
+    bool clearScheduleEndAt = false,
+    bool? allDay,
     DateTime? remindAt,
     bool clearRemindAt = false,
     String? recurFreq,
+    RecurExceptions? recurExceptions,
     int? recurInterval,
     String? recurByday,
     bool clearRecurByday = false,
@@ -2391,6 +2456,8 @@ WHERE created_at IS NULL OR trim(created_at) = ''
     String? city,
     String? coverUrl,
     bool clearCoverUrl = false,
+    String? coverThumbUrl,
+    bool clearCoverThumbUrl = false,
     String? parentUuid,
     bool clearParentUuid = false,
     int? sortOrder,
@@ -2413,10 +2480,19 @@ WHERE created_at IS NULL OR trim(created_at) = ''
     } else if (scheduleAt != null) {
       patch['schedule_at'] = scheduleAt.toUtc().toIso8601String();
     }
+    if (clearScheduleEndAt) {
+      patch['schedule_end_at'] = null;
+    } else if (scheduleEndAt != null) {
+      patch['schedule_end_at'] = scheduleEndAt.toUtc().toIso8601String();
+    }
+    if (allDay != null) patch['all_day'] = allDay ? 1 : 0;
     if (clearRemindAt) {
       patch['remind_at'] = null;
     } else if (remindAt != null) {
       patch['remind_at'] = remindAt.toUtc().toIso8601String();
+    }
+    if (recurExceptions != null) {
+      patch['recur_exceptions'] = RecurExceptions.encode(recurExceptions);
     }
     if (recurFreq != null) patch['recur_freq'] = recurFreq;
     if (recurInterval != null) {
@@ -2451,6 +2527,11 @@ WHERE created_at IS NULL OR trim(created_at) = ''
       patch['cover_url'] = '';
     } else if (coverUrl != null) {
       patch['cover_url'] = coverUrl.trim();
+    }
+    if (clearCoverThumbUrl) {
+      patch['cover_thumb_url'] = '';
+    } else if (coverThumbUrl != null) {
+      patch['cover_thumb_url'] = coverThumbUrl.trim();
     }
     if (clearParentUuid) {
       patch['parent_uuid'] = null;

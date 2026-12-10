@@ -8,9 +8,9 @@ import 'busy.dart';
 import 'format.dart';
 import 'memo_quill_preview.dart';
 import 'note_editor_page.dart';
-import 'note_quill.dart';
+import 'practice_scope_dialog.dart';
 
-/// 践行详情：富文本正文；可编辑 / 删除（重复系列可选仅此次或全部）。
+/// 践行详情：富文本正文；可编辑 / 删除（重复系列可选作用域）。
 class MemoDetailPage extends StatelessWidget {
   const MemoDetailPage({
     super.key,
@@ -20,7 +20,7 @@ class MemoDetailPage extends StatelessWidget {
 
   final int noteId;
 
-  /// 日历点开的某一实例时间；删除「仅此次」时用。
+  /// 日历/列表点开的某一实例时间。
   final DateTime? occurrenceAt;
 
   Future<void> _confirmDelete(
@@ -28,8 +28,8 @@ class MemoDetailPage extends StatelessWidget {
     AppStore store,
     Note note,
   ) async {
-    final recurring = note.isScheduledPractice &&
-        isRecurringFreq(note.recurFreq);
+    final recurring =
+        note.isScheduledPractice && isRecurringFreq(note.recurFreq);
     if (!recurring) {
       final ok = await showDialog<bool>(
         context: context,
@@ -59,63 +59,23 @@ class MemoDetailPage extends StatelessWidget {
       return;
     }
 
-    final choice = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('删除重复践行'),
-        content: Text('「${note.displayTitle}」是重复系列，要删除哪一种？'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, 'one'),
-            child: const Text('仅此次'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, 'all'),
-            child: const Text('全部重复'),
-          ),
-        ],
+    final scope = await showPracticeScopeDialog(
+      context,
+      title: '删除重复践行',
+      actionLabel: '删除',
+    );
+    if (scope == null || !context.mounted) return;
+
+    final at = occurrenceAt ?? note.scheduleAt ?? DateTime.now();
+    await runBusy(
+      context,
+      message: '正在删除…',
+      task: () => store.deletePracticeOccurrence(
+        id: note.id,
+        occurrenceAt: at,
+        scope: scope,
       ),
     );
-    if (choice == null || !context.mounted) return;
-
-    if (choice == 'all') {
-      await runBusy(
-        context,
-        message: '正在删除…',
-        task: () => store.removeNote(note.id),
-      );
-      if (!context.mounted) return;
-      Navigator.of(context).pop();
-      return;
-    }
-
-    final after = occurrenceAt ??
-        note.scheduleAt ??
-        DateTime.now();
-    final next = nextOccurrenceAfter(note, after);
-    if (next == null) {
-      await runBusy(
-        context,
-        message: '正在删除…',
-        task: () => store.removeNote(note.id),
-      );
-    } else {
-      final newRemind = remindAtFromOffset(next, note.remindOffsetMin);
-      await runBusy(
-        context,
-        message: '正在跳过此次…',
-        task: () => store.saveNote(
-          id: note.id,
-          scheduleAt: next,
-          remindAt: newRemind,
-          clearRemindAt: newRemind == null,
-        ),
-      );
-    }
     if (!context.mounted) return;
     Navigator.of(context).pop();
   }
@@ -130,68 +90,68 @@ class MemoDetailPage extends StatelessWidget {
         break;
       }
     }
-
     if (note == null) {
       return Scaffold(
         appBar: AppBar(title: const Text('践行')),
-        body: const Center(child: Text('这条践行已不存在。')),
+        body: const Center(child: Text('已删除或不存在')),
       );
     }
-
     final n = note;
-    final title = n.hasTitle ? n.title.trim() : n.displayTitle;
-    final when = occurrenceAt ?? n.scheduleAt;
+    final seriesAt = occurrenceAt ?? n.scheduleAt;
+    final ov =
+        seriesAt == null ? null : n.recurExceptions.overrideFor(seriesAt);
+    final title = (ov?.title?.trim().isNotEmpty == true)
+        ? ov!.title!.trim()
+        : n.displayTitle;
+    final body = ov?.body ?? n.body;
+    final span = seriesAt == null
+        ? null
+        : occurrenceDisplaySpan(n, seriesAt);
+    final when = span == null
+        ? ''
+        : span.allDay
+            ? '全天 · ${ymd(span.start)}'
+            : (span.end.difference(span.start).inMinutes >= 1
+                ? '${ymdHm(span.start)} – ${ymdHm(span.end)}'
+                : ymdHm(span.start));
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('践行'),
+        title: Text(title),
         actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => NoteEditorPage(noteId: n.id),
-                ),
-              );
-            },
-            child: const Text('编辑'),
-          ),
-          TextButton(
+          if (!n.isCompleted)
+            IconButton(
+              tooltip: '编辑',
+              icon: const Icon(Icons.edit_outlined),
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => NoteEditorPage(
+                      noteId: n.id,
+                      initialOccurrenceAt: seriesAt,
+                    ),
+                  ),
+                );
+              },
+            ),
+          IconButton(
+            tooltip: '删除',
+            icon: const Icon(Icons.delete_outline),
             onPressed: () => _confirmDelete(context, store, n),
-            child: const Text('删除'),
           ),
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 40),
         children: [
-          Text(
-            title,
-            style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            when != null
-                ? '排期 ${ymdHm(when.toLocal())}'
-                : '添加时间 ${ymdHm(n.updatedAt.toLocal())}',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          if (n.isScheduledPractice && isRecurringFreq(n.recurFreq)) ...[
-            const SizedBox(height: 4),
-            Text(
-              noteRecurRemindSummary(n),
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
+          if (when.isNotEmpty) ...[
+            Text(when, style: Theme.of(context).textTheme.bodyMedium),
+            const SizedBox(height: 12),
           ],
-          const SizedBox(height: 16),
-          MemoQuillPreview(
-            body: n.body,
-            format: n.format.isEmpty ? kStoredQuill : n.format,
-            scrollable: false,
-            enableSelection: true,
-          ),
+          if (body.trim().isEmpty)
+            const Text('（无正文）', style: TextStyle(color: Color(0xFF888888)))
+          else
+            MemoQuillPreview(body: body, format: n.format),
         ],
       ),
     );

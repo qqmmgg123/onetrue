@@ -9,11 +9,12 @@ import '../state/app_store.dart';
 import 'almanac_banner.dart';
 import 'auth_page.dart';
 import 'busy.dart';
+import 'format.dart';
 import 'memo_detail_page.dart';
 import 'note_editor_page.dart';
-import 'format.dart';
+import 'practice_scope_dialog.dart';
 
-/// 践行卡片列表（今日 / 已过期 / 已办结）。
+/// 践行卡片列表（今日 / 未开始 / 已过期 / 已办结）。
 class MemoListPage extends StatefulWidget {
   const MemoListPage({
     super.key,
@@ -29,12 +30,15 @@ class MemoListPage extends StatefulWidget {
 class _MemoListPageState extends State<MemoListPage> {
   static const _pageSize = 40;
   final _scroll = ScrollController();
+  final GlobalKey _almanacKey = GlobalKey();
   int _visible = _pageSize;
   bool _refreshing = false;
+  late bool _almanacReady;
 
   @override
   void initState() {
     super.initState();
+    _almanacReady = widget.mode != kPracticeListToday;
     _scroll.addListener(_onScroll);
   }
 
@@ -43,7 +47,22 @@ class _MemoListPageState extends State<MemoListPage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.mode != widget.mode) {
       _visible = _pageSize;
+      _almanacReady = widget.mode != kPracticeListToday;
     }
+  }
+
+  void _onAlmanacReady() {
+    if (!mounted || _almanacReady) return;
+    setState(() => _almanacReady = true);
+  }
+
+  Widget? _almanacBanner({required bool hidden}) {
+    if (widget.mode != kPracticeListToday) return null;
+    return AlmanacBanner(
+      key: _almanacKey,
+      onReady: _onAlmanacReady,
+      hidden: hidden,
+    );
   }
 
   @override
@@ -62,6 +81,8 @@ class _MemoListPageState extends State<MemoListPage> {
     switch (widget.mode) {
       case kPracticeListToday:
         return '今日暂无排期践行';
+      case kPracticeListNotStarted:
+        return '没有未开始的践行';
       case kPracticeListExpired:
         return '没有已过期的践行';
       case kPracticeListCompleted:
@@ -88,13 +109,43 @@ class _MemoListPageState extends State<MemoListPage> {
       }
     }
     final showSchedule = widget.mode == kPracticeListToday ||
+        widget.mode == kPracticeListNotStarted ||
         widget.mode == kPracticeListExpired;
-    final at = item.occurrenceAt ?? n.scheduleAt;
-    if (showSchedule && at != null) {
-      final t = at.isUtc ? at.toLocal() : at;
-      return formatFriendlyWhen(t);
+    final seriesAt = item.occurrenceAt ?? n.scheduleAt;
+    if (showSchedule && seriesAt != null) {
+      final span = occurrenceDisplaySpan(n, seriesAt);
+      if (span.allDay) {
+        return '全天 · ${formatFriendlyWhen(span.start)}';
+      }
+      final mins = span.end.difference(span.start).inMinutes;
+      if (mins >= 1) {
+        return '${formatFriendlyWhen(span.start)} – ${formatFriendlyWhen(span.end)}';
+      }
+      return formatFriendlyWhen(span.start);
     }
     return formatFriendlyWhen(n.updatedAt);
+  }
+
+  Widget _footTimeLabel(PracticeListItem item, Color muted) {
+    final base = _footTime(item);
+    final past = practicePastPoint(item, mode: widget.mode);
+    if (!past) {
+      return Text(base, style: TextStyle(fontSize: 13, color: muted));
+    }
+    return Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
+            text: base,
+            style: TextStyle(fontSize: 13, color: muted),
+          ),
+          const TextSpan(
+            text: ' · 已过点',
+            style: TextStyle(fontSize: 13, color: Color(0xFFC62828)),
+          ),
+        ],
+      ),
+    );
   }
 
   void _onScroll() {
@@ -139,31 +190,52 @@ class _MemoListPageState extends State<MemoListPage> {
   Future<void> _confirmDelete(
     BuildContext context,
     AppStore store,
-    Note note,
+    PracticeListItem item,
   ) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('删除这条践行？'),
-        content: Text('确认删除「${note.displayTitle}」？'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
+    final note = item.note;
+    final recurring =
+        note.isScheduledPractice && isRecurringFreq(note.recurFreq);
+    if (!recurring) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('删除这条践行？'),
+          content: Text('确认删除「${note.displayTitle}」？'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('删除'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true || !context.mounted) return;
+      await runBusy(
+        context,
+        message: '正在删除…',
+        task: () => store.removeNote(note.id),
+      );
+      return;
+    }
+    final scope = await showPracticeScopeDialog(
+      context,
+      title: '删除重复践行',
+      actionLabel: '删除',
     );
-    if (ok != true) return;
-    if (!context.mounted) return;
+    if (scope == null || !context.mounted) return;
+    final at = item.occurrenceAt ?? note.scheduleAt ?? DateTime.now();
     await runBusy(
       context,
       message: '正在删除…',
-      task: () => store.removeNote(note.id),
+      task: () => store.deletePracticeOccurrence(
+        id: note.id,
+        occurrenceAt: at,
+        scope: scope,
+      ),
     );
   }
 
@@ -256,8 +328,11 @@ class _MemoListPageState extends State<MemoListPage> {
     );
   }
 
-  String _excerpt(Note n) {
-    final plain = plainTextFromNoteBody(n.body).replaceAll(RegExp(r'\s+'), ' ').trim();
+  String _excerpt(Note n) => _excerptBody(n.body);
+
+  String _excerptBody(String body) {
+    final plain =
+        plainTextFromNoteBody(body).replaceAll(RegExp(r'\s+'), ' ').trim();
     if (plain.isEmpty) return '';
     return plain.length > 180 ? '${plain.substring(0, 180)}…' : plain;
   }
@@ -271,92 +346,111 @@ class _MemoListPageState extends State<MemoListPage> {
     final list = all.take(showCount).toList();
 
     final showAlmanac = widget.mode == kPracticeListToday;
-    final almanac = showAlmanac ? const AlmanacBanner() : null;
+    final pageReady = !showAlmanac || _almanacReady;
+    final almanac = _almanacBanner(hidden: !pageReady);
+
+    Widget body;
+    if (!pageReady) {
+      // 黄历后台拉取；与践行一起显示前先 loading（GlobalKey 保住同一份 Banner）
+      body = ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
+        children: [
+          if (almanac != null) almanac,
+          const SizedBox(
+            height: 200,
+            child: Center(child: CircularProgressIndicator()),
+          ),
+        ],
+      );
+    } else if (guest) {
+      body = ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.fromLTRB(
+          24,
+          showAlmanac ? 0 : 24,
+          24,
+          24,
+        ),
+        children: [
+          if (almanac != null) almanac,
+          const SizedBox(height: 48),
+          const Text('登录后开始记践行', textAlign: TextAlign.center),
+          const SizedBox(height: 16),
+          Center(
+            child: FilledButton(
+              onPressed: () => _openAuth(context),
+              child: const Text('去登录'),
+            ),
+          ),
+        ],
+      );
+    } else if (list.isEmpty) {
+      body = ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.fromLTRB(
+          24,
+          showAlmanac ? 0 : 24,
+          24,
+          24,
+        ),
+        children: [
+          if (almanac != null) almanac,
+          const SizedBox(height: 48),
+          Text(
+            _emptyHint,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Color(0xFF6B6B6B)),
+          ),
+        ],
+      );
+    } else {
+      body = ListView.builder(
+        controller: _scroll,
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
+        itemCount: (showAlmanac ? 1 : 0) +
+            list.length +
+            (list.length < all.length ? 1 : 0),
+        itemBuilder: (context, i) {
+          var index = i;
+          if (showAlmanac) {
+            if (index == 0) {
+              return Padding(
+                padding: const EdgeInsets.only(
+                  left: 0,
+                  right: 0,
+                  bottom: 8,
+                ),
+                child: almanac,
+              );
+            }
+            index -= 1;
+          }
+          if (index >= list.length) {
+            return const Padding(
+              padding: EdgeInsets.all(16),
+              child: Center(
+                child: Text(
+                  '加载更多…',
+                  style: TextStyle(color: Color(0xFF888888)),
+                ),
+              ),
+            );
+          }
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: _memoCard(context, store, list[index]),
+          );
+        },
+      );
+    }
 
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: RefreshIndicator(
         onRefresh: () => _onRefresh(store),
-        child: guest
-            ? ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: EdgeInsets.fromLTRB(
-                  24,
-                  showAlmanac ? 0 : 24,
-                  24,
-                  24,
-                ),
-                children: [
-                  if (almanac != null) almanac,
-                  const SizedBox(height: 48),
-                  const Text('登录后开始记践行', textAlign: TextAlign.center),
-                  const SizedBox(height: 16),
-                  Center(
-                    child: FilledButton(
-                      onPressed: () => _openAuth(context),
-                      child: const Text('去登录'),
-                    ),
-                  ),
-                ],
-              )
-            : list.isEmpty
-                ? ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: EdgeInsets.fromLTRB(
-                      24,
-                      showAlmanac ? 0 : 24,
-                      24,
-                      24,
-                    ),
-                    children: [
-                      if (almanac != null) almanac,
-                      const SizedBox(height: 48),
-                      Text(
-                        _emptyHint,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(color: Color(0xFF6B6B6B)),
-                      ),
-                    ],
-                  )
-                : ListView.builder(
-                    controller: _scroll,
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 88),
-                    itemCount: (showAlmanac ? 1 : 0) +
-                        list.length +
-                        (list.length < all.length ? 1 : 0),
-                    itemBuilder: (context, i) {
-                      var index = i;
-                      if (showAlmanac) {
-                        if (index == 0) {
-                          return Padding(
-                            padding: const EdgeInsets.only(
-                              left: 0,
-                              right: 0,
-                              bottom: 8,
-                            ),
-                            child: almanac,
-                          );
-                        }
-                        index -= 1;
-                      }
-                      if (index >= list.length) {
-                        return const Padding(
-                          padding: EdgeInsets.all(16),
-                          child: Center(
-                            child: Text(
-                              '加载更多…',
-                              style: TextStyle(color: Color(0xFF888888)),
-                            ),
-                          ),
-                        );
-                      }
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: _memoCard(context, store, list[index]),
-                      );
-                    },
-                  ),
+        child: body,
       ),
     );
   }
@@ -367,8 +461,14 @@ class _MemoListPageState extends State<MemoListPage> {
     final recurringActive = !n.isCompleted &&
         isRecurringFreq(n.recurFreq) &&
         n.scheduleAt != null;
-    final title = n.displayTitle;
-    final summary = _excerpt(n);
+    final seriesAt = item.occurrenceAt ?? n.scheduleAt;
+    final ov = seriesAt == null ? null : n.recurExceptions.overrideFor(seriesAt);
+    final title = (ov?.title?.trim().isNotEmpty == true)
+        ? ov!.title!.trim()
+        : n.displayTitle;
+    final summary = ov?.body != null
+        ? _excerptBody(ov!.body!)
+        : _excerpt(n);
     final muted = done ? const Color(0xFF9A9A9A) : const Color(0xFF6B6B6B);
     final titleColor = done ? const Color(0xFF9A9A9A) : const Color(0xFF1A1A1A);
     final bg = done ? const Color(0xFFF3F3F3) : Colors.white;
@@ -450,13 +550,16 @@ class _MemoListPageState extends State<MemoListPage> {
                       if (v == 'edit') {
                         await Navigator.of(context).push(
                           MaterialPageRoute(
-                            builder: (_) => NoteEditorPage(noteId: n.id),
+                            builder: (_) => NoteEditorPage(
+                              noteId: n.id,
+                              initialOccurrenceAt: item.occurrenceAt,
+                            ),
                           ),
                         );
                       } else if (v == 'end') {
                         await _endSeries(store, n);
                       } else if (v == 'delete') {
-                        await _confirmDelete(context, store, n);
+                        await _confirmDelete(context, store, item);
                       }
                     },
                     itemBuilder: (ctx) => [
@@ -481,26 +584,20 @@ class _MemoListPageState extends State<MemoListPage> {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  Expanded(
-                    child: Text(
-                      _footTime(item),
-                      style: TextStyle(fontSize: 13, color: muted),
+                  Expanded(child: _footTimeLabel(item, muted)),
+                  if (widget.mode != kPracticeListCompleted)
+                    IconButton(
+                      tooltip: n.isPinned ? '取消置顶' : '置顶',
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(
+                        n.isPinned ? Icons.push_pin : Icons.push_pin_outlined,
+                        size: 20,
+                        color: n.isPinned
+                            ? const Color(0xFF1A1A1A)
+                            : const Color(0xFF888888),
+                      ),
+                      onPressed: () => _togglePin(store, n),
                     ),
-                  ),
-                  IconButton(
-                    tooltip: n.isPinned ? '取消置顶' : '置顶',
-                    visualDensity: VisualDensity.compact,
-                    icon: Icon(
-                      n.isPinned ? Icons.push_pin : Icons.push_pin_outlined,
-                      size: 20,
-                      color: done
-                          ? muted
-                          : (n.isPinned
-                              ? const Color(0xFF1A1A1A)
-                              : const Color(0xFF888888)),
-                    ),
-                    onPressed: () => _togglePin(store, n),
-                  ),
                   Checkbox(
                     value: done,
                     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,

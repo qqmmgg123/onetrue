@@ -25,12 +25,14 @@ class UserProfile {
     required this.id,
     this.nickname = '',
     this.avatarUrl = '',
+    this.avatarThumbUrl = '',
     this.isAdmin = false,
   });
 
   final String id;
   final String nickname;
   final String avatarUrl;
+  final String avatarThumbUrl;
   final bool isAdmin;
 
   String get displayName {
@@ -39,13 +41,21 @@ class UserProfile {
     return '用户${id.length >= 4 ? id.substring(0, 4) : id}';
   }
 
-  /// 带缓存破坏参数的展示 URL（上传时已写入 ?v=）。
+  /// 列表用：旧数据优先独立缩略图，否则原图（UI 侧再拼七牛 imageView）。
+  String get avatarListUrl {
+    final t = avatarThumbUrl.trim();
+    if (t.isNotEmpty) return t;
+    return avatarUrl.trim();
+  }
+
+  /// 原图查看。
   String get avatarDisplayUrl => avatarUrl.trim();
 
   factory UserProfile.fromMap(Map<String, dynamic> m) => UserProfile(
         id: '${m['id'] ?? ''}',
         nickname: '${m['nickname'] ?? ''}',
         avatarUrl: '${m['avatar_url'] ?? ''}',
+        avatarThumbUrl: '${m['avatar_thumb_url'] ?? ''}',
         isAdmin: m['is_admin'] == true,
       );
 }

@@ -47,7 +47,13 @@ class ArticleFeedCard extends StatelessWidget {
     final city = article.city.trim();
     final when = footTime ?? article.listedAt;
     final whenText = when == null ? '' : formatFriendlyWhen(when.toLocal());
-    final cover = article.coverUrl.trim();
+    final coverRaw = article.listCoverUrl;
+    // 旧独立缩略图不再二次处理；新原图用七牛出列表尺寸。
+    final cover = coverRaw.isEmpty
+        ? ''
+        : (article.coverThumbUrl.trim().isNotEmpty
+            ? QiniuUploader.playableUrl(coverRaw)
+            : QiniuUploader.coverListUrl(coverRaw));
 
     return Material(
       color: Colors.white,
@@ -67,10 +73,11 @@ class ArticleFeedCard extends StatelessWidget {
                 fit: StackFit.expand,
                 children: [
                   if (cover.isNotEmpty)
-                    Image.network(
-                      QiniuUploader.playableUrl(cover),
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => const _CoverPlaceholder(),
+                    _CoverNetworkImage(
+                      primaryUrl: cover,
+                      fallbackUrl: article.coverUrl.trim().isNotEmpty
+                          ? QiniuUploader.playableUrl(article.coverUrl)
+                          : '',
                     )
                   else
                     const _CoverPlaceholder(),
@@ -149,7 +156,7 @@ class ArticleFeedCard extends StatelessWidget {
                   Row(
                     children: [
                       UserAvatar(
-                        url: author?.avatarUrl,
+                        url: author?.avatarListUrl,
                         nickname: _authorName,
                         radius: 10,
                       ),
@@ -185,6 +192,39 @@ class ArticleFeedCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// 列表封面：优先 [primaryUrl]（常为缩略图），失败再试 [fallbackUrl]（原图）。
+class _CoverNetworkImage extends StatelessWidget {
+  const _CoverNetworkImage({
+    required this.primaryUrl,
+    this.fallbackUrl = '',
+  });
+
+  final String primaryUrl;
+  final String fallbackUrl;
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = QiniuUploader.playableUrl(primaryUrl);
+    final fallback = fallbackUrl.trim().isEmpty
+        ? ''
+        : QiniuUploader.playableUrl(fallbackUrl.trim());
+    return Image.network(
+      primary,
+      fit: BoxFit.cover,
+      errorBuilder: (_, __, ___) {
+        if (fallback.isNotEmpty && fallback != primary) {
+          return Image.network(
+            fallback,
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => const _CoverPlaceholder(),
+          );
+        }
+        return const _CoverPlaceholder();
+      },
     );
   }
 }
